@@ -79,6 +79,23 @@ func newConfigCmd() *cobra.Command {
 				evs = []string{"off"}
 			}
 			fmt.Fprintf(w, "  events:        %s\n", strings.Join(evs, ", "))
+			if !cfg.MalwareRules.Enabled() {
+				fmt.Fprintf(w, "  malware rules: off\n")
+				return nil
+			}
+			rules, err := loadMalwareRules(cfg)
+			if err != nil {
+				fmt.Fprintf(w, "  malware rules: %s\n", out.warn("not loaded: "+err.Error()))
+				return fmt.Errorf("malware_rules: %w", err)
+			}
+			fmt.Fprintf(w, "  malware rules: %s\n", rulesSummary(rules))
+			for _, d := range rules.UnusedDisable {
+				fmt.Fprintln(w, out.warn("  malware_rules.disable: no rule matches "+d))
+			}
+			if len(rules.Skipped) > 0 {
+				fmt.Fprintln(w, "  rules skipped (YARA features wpatrol does not support):")
+				printSkippedRules(w, out, rules)
+			}
 			return nil
 		},
 	})

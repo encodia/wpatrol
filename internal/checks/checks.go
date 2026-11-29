@@ -12,6 +12,7 @@ import (
 	"github.com/encodia/wpatrol/internal/discovery"
 	"github.com/encodia/wpatrol/internal/findings"
 	"github.com/encodia/wpatrol/internal/version"
+	"github.com/encodia/wpatrol/internal/yara"
 )
 
 // Check is a single security check.
@@ -46,6 +47,11 @@ type Env struct {
 	// HTTPProbes adds the requests that look like an attack: xmlrpc.php
 	// and the enumeration of users.
 	HTTPProbes bool
+	// MalwareRules are YARA rules that content-malware adds to its
+	// signatures (nil: none). MalwareRulesErr is why the configured rules
+	// could not be loaded: every site reports it as not fully checked.
+	MalwareRules    *yara.Rules
+	MalwareRulesErr error
 }
 
 // NewEnv returns an Env with production defaults.

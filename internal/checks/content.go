@@ -11,11 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/encodia/wpatrol/internal/discovery"
 	"github.com/encodia/wpatrol/internal/findings"
+	"github.com/encodia/wpatrol/internal/yara"
 )
 
 // ContentMalware looks for known malware in themes, plugins, mu-plugins and
@@ -26,9 +28,16 @@ import (
 // own cache file, loaded and released around its scan, so that memory
 // depends on the largest site and not on the whole server (a million
 // cached files take about 300 MB).
+//
+// The YARA rules of the configuration, if any, are looked for after the
+// built-in signatures, in the same .php and .js files.
 type ContentMalware struct {
 	// dir holds the cache files ("" = no cache).
 	dir string
+	// rules are the YARA rules (nil: none); rulesErr is why the configured
+	// ones could not be loaded.
+	rules    *yara.Rules
+	rulesErr error
 }
 
 // NewContentMalware returns the check. With a state directory in env the
@@ -38,7 +47,73 @@ func NewContentMalware(env *Env) *ContentMalware {
 	if env != nil && env.StateDir != "" {
 		c.dir = filepath.Join(env.StateDir, "content-cache")
 	}
+	if env != nil {
+		c.rules, c.rulesErr = env.MalwareRules, env.MalwareRulesErr
+	}
 	return c
+}
+
+// rulePrefix marks, in the cache, a result that is a YARA rule: the index
+// of the rule follows. The cache version includes the digest of the rules,
+// so an index always refers to the rules it was computed with.
+const rulePrefix = "yara:"
+
+// cacheVersion is the version of the cache files: results computed with
+// other signatures or other rules are not reused.
+func (c *ContentMalware) cacheVersion() string {
+	if c.rules == nil {
+		return cacheVersion
+	}
+	return cacheVersion + "+rules-" + c.rules.Digest()
+}
+
+// matchRules returns the cache result of the first rule matching data.
+func (c *ContentMalware) matchRules(data []byte, size int64) string {
+	if c.rules == nil {
+		return ""
+	}
+	if i := c.rules.Match(data, size); i >= 0 {
+		return rulePrefix + strconv.Itoa(i)
+	}
+	return ""
+}
+
+// describe returns the severity and message of a cached result.
+func (c *ContentMalware) describe(result string) (findings.Severity, string) {
+	idx, isRule := strings.CutPrefix(result, rulePrefix)
+	if !isRule {
+		return signatureSeverity(result), "malware signature: " + result
+	}
+	i, _ := strconv.Atoi(idx)
+	var r *yara.Rule
+	if c.rules != nil {
+		r = c.rules.Rule(i)
+	}
+	if r == nil {
+		return findings.High, "malware rule (YARA)"
+	}
+	return ruleSeverity(r), ruleMessage(r)
+}
+
+// ruleSeverity is the severity a rule declares in its meta section
+// (severity = "critical"...), high otherwise: external rules are less
+// precise than the built-in signatures.
+func ruleSeverity(r *yara.Rule) findings.Severity {
+	if s, err := findings.ParseSeverity(r.Meta["severity"]); err == nil && s != findings.Info {
+		return s
+	}
+	return findings.High
+}
+
+func ruleMessage(r *yara.Rule) string {
+	msg := "malware rule (YARA): " + r.Name + " (" + filepath.Base(r.File) + ")"
+	if d := strings.TrimSpace(r.Meta["description"]); d != "" {
+		if r := []rune(d); len(r) > 200 {
+			d = string(r[:200]) + "…"
+		}
+		msg += ": " + d
+	}
+	return msg
 }
 
 func (c *ContentMalware) ID() string { return "content-malware" }
@@ -103,7 +178,7 @@ func (c *ContentMalware) Run(ctx context.Context, site discovery.Site) ([]findin
 	if site.ContentDir == "" {
 		return nil, errors.New("content directory unknown: themes and plugins not checked")
 	}
-	cache := loadFileCache(c.cachePath(site))
+	cache := loadFileCache(c.cachePath(site), c.cacheVersion())
 	// A failure to save only means the next scan reads every file again.
 	defer cache.save()
 	uploads := filepath.Join(site.ContentDir, "uploads")
@@ -158,12 +233,15 @@ func (c *ContentMalware) Run(ctx context.Context, site discovery.Site) ([]findin
 			} else {
 				result = matchPHPFile(data)
 			}
+			if result == "" && name != ".htaccess" {
+				result = c.matchRules(data, info.Size())
+			}
 			cache.put(path, key, result)
 		}
 		if result != "" {
+			sev, msg := c.describe(result)
 			hits = append(hits, findings.Finding{
-				Severity: signatureSeverity(result), Check: c.ID(), Site: site.WebRoot, Path: path,
-				Message: "malware signature: " + result,
+				Severity: sev, Check: c.ID(), Site: site.WebRoot, Path: path, Message: msg,
 			})
 		}
 		return nil
@@ -183,8 +261,15 @@ func (c *ContentMalware) Run(ctx context.Context, site discovery.Site) ([]findin
 	if err != nil {
 		return out, err
 	}
+	var problems []string
 	if unreadable > 0 {
-		return out, fmt.Errorf("%d files or directories could not be read", unreadable)
+		problems = append(problems, fmt.Sprintf("%d files or directories could not be read", unreadable))
+	}
+	if c.rulesErr != nil {
+		problems = append(problems, "malware rules not loaded, only the built-in signatures were checked: "+c.rulesErr.Error())
+	}
+	if len(problems) > 0 {
+		return out, errors.New(strings.Join(problems, "; "))
 	}
 	return out, nil
 }
