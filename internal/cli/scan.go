@@ -95,6 +95,7 @@ func newScanCmd() *cobra.Command {
 			// Another feed address, for tests and mirrors.
 			env.WordfenceFeedURL = os.Getenv("WPATROL_WORDFENCE_FEED_URL")
 			env.FeedInBackground = schedule.FeedJobInstalled("", config.UserMode())
+			env.MalwareRules, env.MalwareRulesErr = loadMalwareRules(cfg)
 			skips := checks.NewSkips(cfg.Skip)
 			rep := checks.RunWith(ctx, res, checks.Default(env), skips)
 			checks.Ignore(&rep, checks.NormalizeIgnore(cfg.Ignore))
@@ -165,6 +166,15 @@ func printNotes(cmd *cobra.Command, errOut style, env *checks.Env, skips *checks
 	if partialScan(cmd) == "" {
 		for _, u := range skips.Unused() {
 			fmt.Fprintln(cmd.ErrOrStderr(), errOut.warn("warning: skip: no site matches "+u))
+		}
+	}
+	if rs := env.MalwareRules; rs != nil {
+		for _, d := range rs.UnusedDisable {
+			fmt.Fprintln(cmd.ErrOrStderr(), errOut.warn("warning: malware_rules.disable: no rule matches "+d))
+		}
+		if n := len(rs.Skipped); n > 0 {
+			fmt.Fprintf(cmd.ErrOrStderr(), "%s%s\n", errOut.emoji("ℹ️"), errOut.dim(fmt.Sprintf(
+				"note: %d of the malware rules use YARA features wpatrol does not support and were skipped: `wpatrol config check` lists them", n)))
 		}
 	}
 	if env.WordfenceKey != "" && !env.FeedInBackground {

@@ -32,6 +32,7 @@ type cacheEntry struct {
 // loaded or saved, every file is simply read.
 type fileCache struct {
 	path    string
+	version string
 	mu      sync.Mutex
 	entries map[string]cacheEntry
 	dirty   bool
@@ -46,8 +47,10 @@ type cacheFile struct {
 	Entries map[string]cacheEntry
 }
 
-func loadFileCache(path string) *fileCache {
-	c := &fileCache{path: path, entries: map[string]cacheEntry{}}
+// loadFileCache reads a cache written with the same version: cacheVersion,
+// plus the digest of the YARA rules in use.
+func loadFileCache(path, version string) *fileCache {
+	c := &fileCache{path: path, version: version, entries: map[string]cacheEntry{}}
 	if path == "" {
 		return c
 	}
@@ -57,7 +60,7 @@ func loadFileCache(path string) *fileCache {
 	}
 	defer f.Close()
 	var cf cacheFile
-	if gob.NewDecoder(f).Decode(&cf) == nil && cf.Version == cacheVersion && cf.Entries != nil {
+	if gob.NewDecoder(f).Decode(&cf) == nil && cf.Version == version && cf.Entries != nil {
 		c.entries = cf.Entries
 	}
 	return c
@@ -110,7 +113,7 @@ func (c *fileCache) save() error {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if err := gob.NewEncoder(tmp).Encode(cacheFile{Version: cacheVersion, Entries: c.entries}); err != nil {
+	if err := gob.NewEncoder(tmp).Encode(cacheFile{Version: c.version, Entries: c.entries}); err != nil {
 		tmp.Close()
 		return err
 	}

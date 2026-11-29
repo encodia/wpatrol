@@ -112,3 +112,40 @@ func TestScanOutputFileAndSchedule(t *testing.T) {
 		t.Errorf("error not written to the file: %q", data)
 	}
 }
+
+func TestConfigCheckMalwareRules(t *testing.T) {
+	dir := t.TempDir()
+	rules := filepath.Join(dir, "rules.yar")
+	src := `rule Shell { strings: $a = "c99" condition: $a }
+rule SUSP_x { condition: true }
+rule Loop { strings: $a = "a" condition: for any i in (1..#a): (@a[i] < 10) }`
+	if err := os.WriteFile(rules, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfgFile := filepath.Join(dir, "config.yaml")
+	write := func(content string) {
+		if err := os.WriteFile(cfgFile, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("malware_rules: {paths: [" + rules + "], disable: [SUSP_*, NOPE]}")
+	out, err := run(t, "config", "check", "--config", cfgFile)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, want := range []string{"1 rules from 1 files, 1 disabled, 1 skipped", "no rule matches NOPE", "Loop", "for loops"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+
+	write("malware_rules: {paths: [" + filepath.Join(dir, "missing") + "]}")
+	if out, err := run(t, "config", "check", "--config", cfgFile); err == nil || !strings.Contains(out, "not loaded") {
+		t.Errorf("missing rules: %v\n%s", err, out)
+	}
+
+	write("")
+	if out, _ := run(t, "config", "check", "--config", cfgFile); !strings.Contains(out, "malware rules: off") {
+		t.Errorf("no rules:\n%s", out)
+	}
+}

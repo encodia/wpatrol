@@ -142,6 +142,8 @@ func TestInvalidConfigs(t *testing.T) {
 		"ses half keys":    "notify: {ses: {region: r, from: f, to: [t], access_key_id: AKIA}}",
 		"bad summary":      "notify: {summary: monthly}",
 		"bad summary day":  "notify: {summary_day: lunedi}",
+		"relative rules":   "malware_rules: {paths: [rules]}",
+		"bad disable":      "malware_rules: {paths: [/etc/wpatrol/rules], disable: ['SUSP_[']}",
 	}
 	for name, content := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -191,6 +193,19 @@ func TestIgnorePatterns(t *testing.T) {
 	}
 	if _, err := Load(writeConfig(t, "ignore: ['uploads/[abc']", 0o600)); err == nil {
 		t.Error("expected an error for an invalid pattern")
+	}
+}
+
+func TestMalwareRules(t *testing.T) {
+	cfg, err := Load(writeConfig(t, "malware_rules: {paths: [/etc/wpatrol/rules, /opt/forge.yar], disable: [SUSP_*, ObfuscatedPhp]}", 0o600))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.MalwareRules.Enabled() || len(cfg.MalwareRules.Paths) != 2 || len(cfg.MalwareRules.Disable) != 2 {
+		t.Errorf("malware rules: %+v", cfg.MalwareRules)
+	}
+	if cfg, _ := Load(writeConfig(t, "", 0o600)); cfg.MalwareRules.Enabled() {
+		t.Error("rules on by default")
 	}
 }
 

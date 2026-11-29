@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -82,6 +83,8 @@ type Config struct {
 	Vulnerabilities Vulnerabilities `yaml:"vulnerabilities"`
 	// HTTP configures the checks made through the web server.
 	HTTP HTTP `yaml:"http"`
+	// MalwareRules adds YARA rules to the malware signatures.
+	MalwareRules MalwareRules `yaml:"malware_rules"`
 	// Events configures the log of scans and problems, for Wazuh and
 	// other collectors.
 	Events Events `yaml:"events"`
@@ -119,6 +122,21 @@ type HTTP struct {
 	// (default: off).
 	Probes bool `yaml:"probes"`
 }
+
+// MalwareRules adds external YARA rules to the signatures of
+// content-malware. wpatrol ships none: the rule files are chosen, and kept
+// up to date, by the administrator.
+type MalwareRules struct {
+	// Paths are rule files or directories of .yar and .yara files
+	// (default: none, rules off).
+	Paths []string `yaml:"paths"`
+	// Disable lists rule names, or patterns such as SUSP_*, never
+	// reported: rules that flag legitimate code.
+	Disable []string `yaml:"disable"`
+}
+
+// Enabled reports whether rules are configured.
+func (m MalwareRules) Enabled() bool { return len(m.Paths) > 0 }
 
 // Skip excludes a check on some sites, by name (as `wpatrol sites` shows
 // it) or by path (web root, project root or a directory above them).
@@ -328,6 +346,16 @@ func (c *Config) validate() error {
 			}
 		}
 	}
+	for _, p := range c.MalwareRules.Paths {
+		if !filepath.IsAbs(p) {
+			return fmt.Errorf("malware_rules.paths: %q must be an absolute path", p)
+		}
+	}
+	for _, d := range c.MalwareRules.Disable {
+		if _, err := path.Match(d, ""); err != nil || strings.TrimSpace(d) == "" {
+			return fmt.Errorf("malware_rules.disable: invalid pattern %q", d)
+		}
+	}
 	if f := c.Events.File; f != "" && !filepath.IsAbs(f) {
 		return fmt.Errorf("events.file: %q must be an absolute path", f)
 	}
@@ -519,6 +547,17 @@ notify:
 #   - check: admin-users
 #     sites: [docker-site, /home/acme/webapps/legacy]
 #     reason: database reachable only from the containers
+
+# YARA rules added to the malware signatures of themes and plugins
+# (content-malware). wpatrol ships none: choose the rule files, check their
+# license and keep them up to date yourself. Generic rules ("suspicious",
+# obfuscation) flag many legitimate plugins: disable them by name.
+# Rules that use what wpatrol does not support (modules such as pe, for
+# loops, the xor and base64 modifiers) are skipped: wpatrol config check
+# lists them.
+# malware_rules:
+#   paths: [/etc/wpatrol/rules]
+#   disable: [SUSP_*, ObfuscatedPhp]
 
 # Log of the scans and of the problems that appear or go away, one JSON
 # object per line: for Wazuh (localfile with log_format json) and other
