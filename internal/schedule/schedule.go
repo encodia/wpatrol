@@ -100,7 +100,13 @@ Nice=19
 CPUSchedulingPolicy=batch
 IOSchedulingClass=idle
 CPUQuota=50%
-MemoryMax=512M
+# The kernel charges to the service the cache of the files it reads
+# (contents, inodes, directory entries), far more than wpatrol's own memory
+# when hundreds of thousands of files are walked. Above MemoryHigh that
+# cache is reclaimed while the scan goes on; MemoryMax is only a safety net,
+# so that the cache is never short of room when it cannot be reclaimed.
+MemoryHigh=384M
+MemoryMax=1G
 
 # Where wpatrol remembers what was already notified.
 StateDirectory=wpatrol

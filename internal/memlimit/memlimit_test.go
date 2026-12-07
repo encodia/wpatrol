@@ -21,6 +21,16 @@ func TestCgroupLimit(t *testing.T) {
 	if got := cgroupLimit(proc, filepath.Join(dir, "fs")); got != 0 {
 		t.Errorf("no limit: %d", got)
 	}
+	// MemoryHigh below MemoryMax: the lower one counts.
+	os.WriteFile(filepath.Join(unit, "memory.max"), []byte("1073741824\n"), 0o644)
+	os.WriteFile(filepath.Join(unit, "memory.high"), []byte("402653184\n"), 0o644)
+	if got := cgroupLimit(proc, filepath.Join(dir, "fs")); got != 402653184 {
+		t.Errorf("high and max: %d", got)
+	}
+	os.WriteFile(filepath.Join(unit, "memory.high"), []byte("max\n"), 0o644)
+	if got := cgroupLimit(proc, filepath.Join(dir, "fs")); got != 1073741824 {
+		t.Errorf("max only: %d", got)
+	}
 	// cgroup v1 only: nothing to read.
 	os.WriteFile(proc, []byte("4:memory:/user.slice\n"), 0o644)
 	if got := cgroupLimit(proc, filepath.Join(dir, "fs")); got != 0 {
