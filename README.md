@@ -606,7 +606,7 @@ http:
   # probes: false
 ```
 
-For every site it makes about twenty requests at most, one at a time, all GET and none that changes anything. The address is the one of the main site (`home`, read from the database):
+For every site it makes about twenty requests at most, one at a time, all GET and none that changes anything. The address is the one of the main site, as WordPress uses it: `WP_HOME` when the configuration defines it (`wp-config.php`, or the `.env` of Bedrock and Radicle), otherwise `home` from the database:
 
 - **Files reported** by `sensitive-files` (dumps, archives, copies of the configuration, `.env`, one file of every backup directory) and by `hardening` (`debug.log`, `.git/HEAD`). Only the first 1024 bytes are downloaded. If the server serves them, the severity goes up one level, high at least, and the message says where they can be downloaded. If it denies them (403, 404, redirect, an HTML page instead of the file) it goes down to low: the file is still a copy to remove from the server. Copies of `wp-config.php` with the password are not requested.
 - **PHP in `uploads`:** a `.php` file that does not exist is requested (no file is created). If PHP-FPM answers (`File not found.`, `No input file specified`), the server passes the files of `uploads` to PHP too: a PHP file uploaded there would run. Medium. If the server checks that the file exists before passing it to PHP, the test says nothing and nothing is reported.

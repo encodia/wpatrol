@@ -284,3 +284,30 @@ func TestHTTPReviewRedirectToHTTPS(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+// WP_HOME of the configuration wins over the database, as in WordPress:
+// in Bedrock and Radicle it comes from .env.
+func TestHomeURLFromConfig(t *testing.T) {
+	proj := t.TempDir()
+	write(t, filepath.Join(proj, "config", "application.php"), `<?php
+use Roots\WPConfig\Config;
+use function Env\env;
+Config::define('WP_HOME', env('WP_HOME'));
+Config::define('WP_SITEURL', env('WP_SITEURL'));
+Config::apply();`)
+	write(t, filepath.Join(proj, ".env"), "DB_NAME=x\nWP_HOME='https://staging.example.com'\nWP_SITEURL=\"${WP_HOME}/wp\"\n")
+	site := discovery.Site{ProjectRoot: proj, WebRoot: filepath.Join(proj, "public"), ContentDir: filepath.Join(proj, "public", "content"),
+		Layout: discovery.LayoutRadicle, ConfigFiles: []string{filepath.Join(proj, ".env")}}
+	// No database here: the address must come from the configuration.
+	if got, err := homeURL(context.Background(), site); err != nil || got != "https://staging.example.com" {
+		t.Errorf("home = %q, %v", got, err)
+	}
+
+	// A classic wp-config.php with WP_HOME.
+	root := t.TempDir()
+	write(t, filepath.Join(root, "wp-config.php"), "<?php\ndefine( 'WP_HOME', 'https://www.example.org' );\n")
+	classic := discovery.Site{ProjectRoot: root, WebRoot: root, ConfigFiles: []string{filepath.Join(root, "wp-config.php")}}
+	if got, err := homeURL(context.Background(), classic); err != nil || got != "https://www.example.org" {
+		t.Errorf("classic home = %q, %v", got, err)
+	}
+}

@@ -606,7 +606,7 @@ http:
   # probes: false
 ```
 
-Per ogni sito fa una ventina di richieste al massimo, una alla volta, tutte GET e nessuna che modifichi qualcosa. L'indirizzo è quello del sito principale (`home`, letto dal database):
+Per ogni sito fa una ventina di richieste al massimo, una alla volta, tutte GET e nessuna che modifichi qualcosa. L'indirizzo è quello del sito principale, come lo usa WordPress: `WP_HOME` se la configurazione lo definisce (`wp-config.php`, o il `.env` di Bedrock e Radicle), altrimenti `home` dal database:
 
 - **File segnalati** da `sensitive-files` (dump, archivi, copie della configurazione, `.env`, un file di ogni cartella di backup) e da `hardening` (`debug.log`, `.git/HEAD`). Si scaricano solo i primi 1024 byte. Se il server li serve, la gravità sale di un livello, almeno a high, e il messaggio dice dove si scaricano. Se li nega (403, 404, redirect, una pagina HTML al posto del file) scende a low: il file resta comunque una copia da togliere dal server. Le copie di `wp-config.php` contenenti la password non vengono richieste.
 - **PHP in `uploads`:** si richiede un file `.php` inesistente (nessun file viene creato). Se risponde PHP-FPM (`File not found.`, `No input file specified`), il server passa a PHP anche i file di `uploads`: un PHP caricato lì verrebbe eseguito. È medium. Se il server controlla l'esistenza del file prima di passarlo a PHP, la prova non dice nulla e non viene segnalato niente.
