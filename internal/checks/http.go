@@ -22,6 +22,7 @@ import (
 
 	"github.com/encodia/wpatrol/internal/discovery"
 	"github.com/encodia/wpatrol/internal/findings"
+	"github.com/encodia/wpatrol/internal/wpdb"
 )
 
 // Reviewer is a check that reviews what the earlier checks found on a site:
@@ -96,8 +97,17 @@ func (h *HTTPCheck) Run(ctx context.Context, site discovery.Site) ([]findings.Fi
 	return h.Review(ctx, site, nil)
 }
 
-// homeURL reads the address of the main site from the database.
+// homeURL returns the address of the main site: WP_HOME when the
+// configuration defines it, otherwise the home option of the database.
 func homeURL(ctx context.Context, site discovery.Site) (string, error) {
+	// As WordPress does, WP_HOME wins over the database: Bedrock and
+	// Radicle define it from .env, and the option may still hold the
+	// address of an earlier environment.
+	if consts, err := wpdb.Constants(site); err == nil {
+		if c, ok := consts["WP_HOME"]; ok && c.Known && strings.TrimSpace(c.Value) != "" {
+			return strings.TrimSpace(c.Value), nil
+		}
+	}
 	urls, err := SiteURLs(ctx, site)
 	if err != nil {
 		return "", err
@@ -463,7 +473,7 @@ func mismatchReason(base *url.URL, u string, a httpAnswer) string {
 		why := fmt.Sprintf("%s answered %d to %s", u, a.status, a.location)
 		if to, err := url.Parse(a.location); err == nil && base.Scheme == "http" && to.Scheme == "https" &&
 			strings.EqualFold(to.Hostname(), base.Hostname()) && to.Path == strings.TrimPrefix(u, base.Scheme+"://"+base.Host) {
-			why += "; the site address in WordPress (home, Settings → General) is http://, but the site is served in https: update it to https://"
+			why += "; the site address in WordPress (WP_HOME in the configuration, or home in Settings → General) is http://, but the site is served in https: update it to https://"
 		}
 		return why
 	case a.status != http.StatusOK && a.status != http.StatusPartialContent:
