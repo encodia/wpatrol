@@ -69,6 +69,9 @@ func TestInstallSystemd(t *testing.T) {
 		}
 	}
 	svc, _ := os.ReadFile(filepath.Join(root, serviceFile))
+	if !strings.Contains(string(svc), "MemoryHigh=384M\nMemoryMax=1G\n") {
+		t.Errorf("memory limits of the scan:\n%s", svc)
+	}
 	if !strings.Contains(string(svc), "ExecStart=/usr/local/bin/wpatrol scan --notify --color never") {
 		t.Errorf("unexpected service:\n%s", svc)
 	}

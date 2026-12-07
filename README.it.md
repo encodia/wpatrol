@@ -187,11 +187,19 @@ journalctl -u wpatrol-update    # log degli aggiornamenti automatici
 ```
 
 Con systemd vengono installati `wpatrol.service` e `wpatrol.timer`, più `wpatrol-feed.service` e `wpatrol-feed.timer` per l'aggiornamento orario del feed delle vulnerabilità (vedi [Vulnerabilità note](#vulnerabilità-note)) e `wpatrol-update.service` e `wpatrol-update.timer` per gli aggiornamenti automatici, che non fanno nulla se `update.auto` non è impostato (vedi [Aggiornamenti automatici](#aggiornamenti-automatici)). Rilanciando `wpatrol schedule install` senza `--times` e `--timezone` gli orari già installati restano quelli. Il servizio della scansione esegue `wpatrol scan --notify` facendo il possibile per non disturbare i siti:
-- priorità minima di CPU e disco (`Nice=19`, I/O in classe idle), al massimo mezzo core (`CPUQuota=50%`) e 512 MB di memoria;
+- priorità minima di CPU e disco (`Nice=19`, I/O in classe idle), al massimo mezzo core (`CPUQuota=50%`); oltre 384 MB di memoria il kernel recupera la cache dei file letti, e 1 GB è il limite rigido;
 - filesystem in sola lettura tranne `/var/lib/wpatrol`, nessun privilegio oltre alla lettura dei file;
 - se il server era spento all'orario previsto, la scansione parte all'avvio successivo.
 
 Il codice di uscita 1 (problemi trovati) non è un errore. Il 2 (controlli non eseguiti, notifiche non inviate) marca il servizio come fallito ed è visibile con `systemctl --failed`.
+
+Se `journalctl -u wpatrol` mostra "killed by the OOM killer", la scansione ha raggiunto il limite di memoria del servizio. A riempirlo è soprattutto la cache dei file letti che il kernel tiene (`anon-rss` nel messaggio del kernel, cioè la memoria di wpatrol, resta piccola), sui server con moltissimi file e soprattutto dopo un riavvio. Il servizio ora ha `MemoryHigh=384M` e `MemoryMax=1G`; una pianificazione installata prima, con il solo `MemoryMax=512M`, li ottiene con `sudo wpatrol schedule install`. Oppure il limite si può alzare solo su quel server, con un override che installazioni e aggiornamenti mantengono:
+
+```zsh
+sudo mkdir -p /etc/systemd/system/wpatrol.service.d
+printf '[Service]\nMemoryMax=1536M\n' | sudo tee /etc/systemd/system/wpatrol.service.d/memory.conf
+sudo systemctl daemon-reload
+```
 
 Senza systemd viene scritto `/etc/cron.d/wpatrol`, con l'output inviato a syslog. Da utente, senza root, le righe vengono aggiunte al tuo crontab tra due commenti `# BEGIN wpatrol` / `# END wpatrol`. Le altre righe del crontab non vengono toccate.
 
