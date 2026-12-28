@@ -51,7 +51,7 @@ const cacheVersion = "signatures-3"
 // whenever sniff.go changes (a test fails otherwise).
 const (
 	coreCacheVersion    = "core-md5-1"
-	uploadsCacheVersion = "uploads-sniff-1"
+	uploadsCacheVersion = "uploads-sniff-2"
 )
 
 // siteCachePath returns the cache file of a site in dir ("" when there is
@@ -148,24 +148,32 @@ func (c *fileCache) save() error {
 		os.Chtimes(c.path, now, now)
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(c.path), 0o700); err != nil {
+	if err := writeGob(c.path, cacheFile{Version: c.version, Entries: c.entries}); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(c.path), ".cache-*")
+	c.dirty = false
+	return nil
+}
+
+// writeGob writes v to path atomically, creating its directory.
+func writeGob(path string, v any) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".cache-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if err := gob.NewEncoder(tmp).Encode(cacheFile{Version: c.version, Entries: c.entries}); err != nil {
+	if err := gob.NewEncoder(tmp).Encode(v); err != nil {
 		tmp.Close()
 		return err
 	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp.Name(), c.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := os.Rename(tmp.Name(), path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	c.dirty = false
 	return nil
 }

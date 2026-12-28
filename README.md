@@ -209,7 +209,9 @@ Without systemd, `/etc/cron.d/wpatrol` is written, with the output sent to syslo
 - first scan: 2 seconds, 750 MB read;
 - next scans: 0.7 seconds, 7 MB read, 40 MB of memory.
 
-The first scan reads the core files entirely (about 3,300 files, 100 MB per site) and the first 1024 bytes of every file in `uploads`. Their results are kept in the state directory (`core-cache/` and `uploads-cache/`, one file per site), so the next scans read only new or changed files: the others are recognized by size, modification time, *change time* and inode. The change time cannot be faked with `touch`, so a modified file is always read again. PHP files and `.htaccess` in `uploads` are always read. Reading less also means less of the kernel's file cache charged to the service, which is what fills its memory limit. On a real server with a cold cache, disk I/O is what counts most; the idle priority still gives way to the sites.
+The first scan reads the core files entirely (about 3,300 files, 100 MB per site) and the first 1024 bytes of every file in `uploads`; the next scans read only new or changed files. The *change time* of a file is set by the kernel whenever the file changes and cannot be faked with `touch`, so a modified file is always read again:
+- the MD5 of every core file is kept in `core-cache/` (one file per site) and compared with the size, modification time, change time and inode of the file;
+- for `uploads`, which can hold millions of files, only the start of the last complete check and the files found suspicious are kept in `uploads-state/` (a few hundred bytes per site): a file whose change time is earlier has not changed since then. Memory does not grow with the number of files. PHP files and `.htaccess` in `uploads` are always read. Reading less also means less of the kernel's file cache charged to the service, which is what fills its memory limit. On a real server with a cold cache, disk I/O is what counts most; the idle priority still gives way to the sites.
 
 `--timings` shows where the time goes: how long each check took, the slowest sites for each, and the slowest sites overall.
 
