@@ -26,14 +26,54 @@ func isPHP(name string) bool {
 	return phpExtensions[strings.ToLower(filepath.Ext(name))]
 }
 
-// sniffBytes is how much of each non-PHP file is inspected for PHP code.
-// Payloads disguised as images (the classic fake .ico) start with PHP code,
-// and reading only the head keeps large media libraries cheap to scan.
-const sniffBytes = 1024
-
 // UploadsPHP looks for executable code in the uploads directory, where
 // WordPress only ever stores media.
-type UploadsPHP struct{}
+type UploadsPHP struct {
+	// dir keeps, per site, whether the head of each media file hides PHP
+	// code, so that unchanged files are not read again ("" = none). PHP
+	// files, .htaccess and other files with findings of their own are
+	// always read.
+	dir string
+}
+
+// NewUploadsPHP returns the uploads check, caching its results in the state
+// directory of env.
+func NewUploadsPHP(env *Env) *UploadsPHP {
+	u := &UploadsPHP{}
+	if env != nil && env.StateDir != "" {
+		u.dir = filepath.Join(env.StateDir, "uploads-cache")
+	}
+	return u
+}
+
+// Close removes the caches of sites not scanned for a month.
+func (u UploadsPHP) Close() error {
+	pruneCaches(u.dir)
+	return nil
+}
+
+// sniff reports whether a media file hides PHP code, from the cache when the
+// file has not changed since it was read.
+func sniff(cache *fileCache, path string, d fs.DirEntry) (bool, error) {
+	info, err := d.Info()
+	if err != nil {
+		return false, err
+	}
+	key := fileKeyOf(info)
+	if v, ok := cache.get(path, key); ok {
+		return v == "php", nil
+	}
+	found, err := startsWithPHP(path)
+	if err != nil {
+		return false, err
+	}
+	result := ""
+	if found {
+		result = "php"
+	}
+	cache.put(path, key, result)
+	return found, nil
+}
 
 func (UploadsPHP) ID() string { return "uploads-php" }
 
@@ -48,6 +88,9 @@ func (u UploadsPHP) Run(_ context.Context, site discovery.Site) ([]findings.Find
 	// Deployment tools (Deployer, Capistrano) link uploads to a shared
 	// directory, and WalkDir does not follow a link, not even as its root.
 	dir = resolveDir(dir)
+
+	cache := loadFileCache(siteCachePath(u.dir, site.WebRoot), uploadsCacheVersion)
+	defer cache.save()
 
 	var (
 		phpFiles, hidden, disguised, infos []findings.Finding
@@ -104,7 +147,7 @@ func (u UploadsPHP) Run(_ context.Context, site discovery.Site) ([]findings.Find
 		case strings.Contains(name, ".php."):
 			hidden = append(hidden, add(findings.Medium, path, "file name hides a PHP extension"))
 		default:
-			found, err := startsWithPHP(path)
+			found, err := sniff(cache, path, d)
 			if err != nil {
 				unreadable++
 			} else if found {
@@ -138,17 +181,6 @@ func (u UploadsPHP) Run(_ context.Context, site discovery.Site) ([]findings.Find
 	return out, nil
 }
 
-var (
-	// phpAtStart matches a file that is PHP from its first byte (the classic
-	// fake .ico). The short "<?=" tag only counts there.
-	phpAtStart = regexp.MustCompile(`(?i)^(\xef\xbb\xbf)?\s*<\?(php\s|=)`)
-	// phpAnywhere matches a full opening tag followed by whitespace anywhere
-	// in the head, e.g. after a GIF header in a polyglot file. Shorter
-	// patterns such as "<?=" appear by chance in compressed image data: on
-	// 300,000 random images they produced a dozen false positives.
-	phpAnywhere = regexp.MustCompile(`(?i)<\?php\s`)
-)
-
 // enablePHP matches Apache directives that hand files to the PHP engine.
 // Only the handler or type name counts: "AddHandler cgi-script .php" with
 // "Options -ExecCGI" is the snippet (used by Wordfence, among others) that
@@ -170,33 +202,6 @@ func htaccessEnablesPHP(path string) (bool, error) {
 	}
 	return enablePHP.Match(data), nil
 }
-
-// startsWithPHP reports whether the first sniffBytes of a file contain PHP
-// code: a file starting with an opening tag, or a full "<?php" tag anywhere.
-func startsWithPHP(path string) (bool, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return false, err
-	}
-	defer f.Close()
-	buf := make([]byte, sniffBytes)
-	n, err := io.ReadFull(f, buf)
-	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
-		return false, err
-	}
-	head := buf[:n]
-	if isArchive(head) {
-		return false, nil
-	}
-	if guardHeader.Match(head) {
-		// Some plugins start their log files with "<?php exit; ?>" so that the
-		// file cannot be read through the web: protective, not malicious.
-		return false, nil
-	}
-	return phpAtStart.Match(head) || phpAnywhere.Match(head), nil
-}
-
-var guardHeader = regexp.MustCompile(`(?i)^\s*<\?php\s+(exit|die)\b[^?]*\?>`)
 
 // knownUploadsPHP are PHP files that plugins keep in uploads on purpose,
 // holding code written by the site's administrators.

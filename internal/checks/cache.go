@@ -1,7 +1,9 @@
 package checks
 
 import (
+	"crypto/sha256"
 	"encoding/gob"
+	"encoding/hex"
 	"errors"
 	"io/fs"
 	"os"
@@ -32,6 +34,7 @@ type cacheEntry struct {
 // loaded or saved, every file is simply read.
 type fileCache struct {
 	path    string
+	version string
 	mu      sync.Mutex
 	entries map[string]cacheEntry
 	dirty   bool
@@ -42,13 +45,55 @@ type fileCache struct {
 // signatures.go changes without a new value.
 const cacheVersion = "signatures-3"
 
+// coreCacheVersion and uploadsCacheVersion version the caches of the core
+// file hashes and of the uploads check. An MD5 never changes meaning, so the
+// first changes only with the format of the entries; the second changes
+// whenever sniff.go changes (a test fails otherwise).
+const (
+	coreCacheVersion    = "core-md5-1"
+	uploadsCacheVersion = "uploads-sniff-1"
+)
+
+// siteCachePath returns the cache file of a site in dir ("" when there is
+// no state directory).
+func siteCachePath(dir, key string) string {
+	if dir == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(key))
+	return filepath.Join(dir, hex.EncodeToString(sum[:8])+".gob")
+}
+
+// cacheMaxAge is how long the cache of a site that is no longer scanned is
+// kept.
+const cacheMaxAge = 30 * 24 * time.Hour
+
+// pruneCaches removes the caches in dir of sites not scanned for
+// cacheMaxAge. Failures only cost a re-read.
+func pruneCaches(dir string) {
+	if dir == "" {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > cacheMaxAge {
+			os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
 type cacheFile struct {
 	Version string
 	Entries map[string]cacheEntry
 }
 
-func loadFileCache(path string) *fileCache {
-	c := &fileCache{path: path, entries: map[string]cacheEntry{}}
+// loadFileCache reads a cache file written with the same version: results
+// computed by other code are not reused.
+func loadFileCache(path, version string) *fileCache {
+	c := &fileCache{path: path, version: version, entries: map[string]cacheEntry{}}
 	if path == "" {
 		return c
 	}
@@ -58,7 +103,7 @@ func loadFileCache(path string) *fileCache {
 	}
 	defer f.Close()
 	var cf cacheFile
-	if gob.NewDecoder(f).Decode(&cf) == nil && cf.Version == cacheVersion && cf.Entries != nil {
+	if gob.NewDecoder(f).Decode(&cf) == nil && cf.Version == version && cf.Entries != nil {
 		c.entries = cf.Entries
 	}
 	return c
@@ -111,7 +156,7 @@ func (c *fileCache) save() error {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if err := gob.NewEncoder(tmp).Encode(cacheFile{Version: cacheVersion, Entries: c.entries}); err != nil {
+	if err := gob.NewEncoder(tmp).Encode(cacheFile{Version: c.version, Entries: c.entries}); err != nil {
 		tmp.Close()
 		return err
 	}

@@ -205,11 +205,17 @@ Senza systemd viene scritto `/etc/cron.d/wpatrol`, con l'output inviato a syslog
 
 **Fuso orario con cron.** cron non gestisce i fusi orari. Se `--timezone` è diverso da quello del server, wpatrol scrive due righe per ogni orario, una per l'ora solare e una per l'ora legale. Per esempio, con il server in UTC, le 05:00 di Roma diventano le 03:00 e le 04:00. La scansione partita all'ora sbagliata esce subito senza fare nulla, quindi la scansione parte sempre all'ora giusta, anche dopo il cambio dell'ora.
 
-**Quanto pesa una scansione.** Misure fatte con la cache del disco già calda:
-- un sito con 302.400 file in `uploads` (1,3 GB): 2,2 secondi e 23 MB di memoria;
-- 6 siti completi: 1,7 secondi.
+**Quanto pesa una scansione.** Misure fatte su 6 siti completi, uno con 28.800 file in `uploads`, con la cache del disco già calda:
+- prima scansione: 2 secondi, 750 MB letti;
+- scansioni successive: 0,7 secondi, 7 MB letti, 40 MB di memoria.
 
-Per ogni sito vengono letti per intero i file del core (circa 3.300 file, 100 MB) e solo i primi 1024 byte di ogni file in `uploads`. Su un server reale, con la cache fredda, conta soprattutto l'I/O del disco; la priorità idle lascia comunque la precedenza ai siti.
+La prima scansione legge per intero i file del core (circa 3.300 file, 100 MB per sito) e i primi 1024 byte di ogni file in `uploads`. I risultati vengono salvati nella cartella di stato (`core-cache/` e `uploads-cache/`, un file per sito), così le scansioni successive leggono solo i file nuovi o modificati: gli altri vengono riconosciuti da dimensione, data di modifica, *change time* e inode. Il *change time* non si può falsificare con `touch`, quindi un file modificato viene sempre riletto. I file PHP e gli `.htaccess` in `uploads` vengono letti sempre. Leggere meno significa anche meno cache dei file del kernel addebitata al servizio, che è ciò che ne riempie il limite di memoria. Su un server reale, con la cache fredda, conta soprattutto l'I/O del disco; la priorità idle lascia comunque la precedenza ai siti.
+
+`--timings` mostra dove va il tempo: quanto ha impiegato ogni controllo, i siti più lenti per ciascuno e i siti più lenti in assoluto.
+
+```zsh
+sudo wpatrol scan --timings
+```
 
 ### Disinstallazione
 
