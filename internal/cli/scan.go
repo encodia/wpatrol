@@ -25,7 +25,7 @@ import (
 
 func newScanCmd() *cobra.Command {
 	var flags discoveryFlags
-	var sendNotifications, forceSummary bool
+	var sendNotifications, forceSummary, timings bool
 	var scheduled, outputFile, level, severity string
 	cmd := &cobra.Command{
 		Use:   "scan",
@@ -150,6 +150,10 @@ func newScanCmd() *cobra.Command {
 				printSkipped(cmd.ErrOrStderr(), errOut, rep.Skipped)
 				printNotes(cmd, errOut, env, skips)
 			}
+			if timings {
+				_, errOut := styles(cmd)
+				printTimings(cmd.ErrOrStderr(), errOut, rep.Timings, time.Since(started))
+			}
 
 			if sendNotifications {
 				nres, err := notify.Report(ctx, cfg, rep, notify.FromConfig(cfg),
@@ -180,6 +184,7 @@ func newScanCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&sendNotifications, "notify", false, "send new problems to the configured notification channels")
 	cmd.Flags().StringVar(&level, "level", "", "what to show and notify, from 1 (signs of an attack) to 5 or max (everything); default: the level of the configuration (3)")
 	cmd.Flags().BoolVar(&forceSummary, "summary", false, "with --notify, also send the status summary now")
+	cmd.Flags().BoolVar(&timings, "timings", false, "show how long each check took, in total and on the slowest sites")
 	cmd.Flags().StringVar(&severity, "severity", "", "show only findings of this severity or higher: critical, high, medium, low, info (notifications are not filtered)")
 	cmd.Flags().StringVar(&scheduled, schedule.ScheduledFlag, "", "run only at these times (set by cron entries)")
 	cmd.Flags().MarkHidden(schedule.ScheduledFlag)

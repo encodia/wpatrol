@@ -205,11 +205,17 @@ Without systemd, `/etc/cron.d/wpatrol` is written, with the output sent to syslo
 
 **Time zones with cron.** cron does not handle time zones. If `--timezone` differs from the server's, wpatrol writes two lines for every time, one for standard time and one for daylight saving time. With the server in UTC, for example, 05:00 in Rome becomes 03:00 and 04:00. The scan started at the wrong hour exits at once without doing anything, so the scan always runs at the right time, also after the clocks change.
 
-**How heavy a scan is.** Measured with a warm disk cache:
-- a site with 302,400 files in `uploads` (1.3 GB): 2.2 seconds and 23 MB of memory;
-- 6 complete sites: 1.7 seconds.
+**How heavy a scan is.** Measured on 6 complete sites, one with 28,800 files in `uploads`, with a warm disk cache:
+- first scan: 2 seconds, 750 MB read;
+- next scans: 0.7 seconds, 7 MB read, 40 MB of memory.
 
-For every site the core files are read entirely (about 3,300 files, 100 MB) and only the first 1024 bytes of every file in `uploads`. On a real server with a cold cache, disk I/O is what counts most; the idle priority still gives way to the sites.
+The first scan reads the core files entirely (about 3,300 files, 100 MB per site) and the first 1024 bytes of every file in `uploads`. Their results are kept in the state directory (`core-cache/` and `uploads-cache/`, one file per site), so the next scans read only new or changed files: the others are recognized by size, modification time, *change time* and inode. The change time cannot be faked with `touch`, so a modified file is always read again. PHP files and `.htaccess` in `uploads` are always read. Reading less also means less of the kernel's file cache charged to the service, which is what fills its memory limit. On a real server with a cold cache, disk I/O is what counts most; the idle priority still gives way to the sites.
+
+`--timings` shows where the time goes: how long each check took, the slowest sites for each, and the slowest sites overall.
+
+```sh
+sudo wpatrol scan --timings
+```
 
 ### Uninstalling
 

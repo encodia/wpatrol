@@ -204,7 +204,7 @@ const perComponent = 5
 func (c *PluginIntegrity) Run(ctx context.Context, site discovery.Site) ([]findings.Finding, error) {
 	comps, invErr := components(site)
 	key := admins.Key(site)
-	h := &hasher{cache: loadFileCache(c.cachePath(key))}
+	h := &hasher{cache: loadFileCache(c.cachePath(key), cacheVersion)}
 	defer h.cache.save()
 	base, err := integrity.OpenBaseline(c.baseDir(), key)
 	if err != nil {
@@ -414,7 +414,7 @@ func (c *PluginIntegrity) Approve(ctx context.Context, site discovery.Site) (int
 		return 0, err
 	}
 	key := admins.Key(site)
-	h := &hasher{cache: loadFileCache(c.cachePath(key))}
+	h := &hasher{cache: loadFileCache(c.cachePath(key), cacheVersion)}
 	defer h.cache.save()
 	base, err := integrity.OpenBaseline(c.baseDir(), key)
 	if err != nil {
