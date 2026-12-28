@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/encodia/wpatrol/internal/discovery"
 	"github.com/encodia/wpatrol/internal/findings"
@@ -29,50 +30,31 @@ func isPHP(name string) bool {
 // UploadsPHP looks for executable code in the uploads directory, where
 // WordPress only ever stores media.
 type UploadsPHP struct {
-	// dir keeps, per site, whether the head of each media file hides PHP
-	// code, so that unchanged files are not read again ("" = none). PHP
-	// files, .htaccess and other files with findings of their own are
-	// always read.
+	// dir keeps, per site, when the last complete check of uploads started
+	// and the media files found hiding PHP code, so that files unchanged
+	// since then are not read again ("" = none). PHP files, .htaccess and
+	// other files with findings of their own are always read.
 	dir string
 }
 
-// NewUploadsPHP returns the uploads check, caching its results in the state
+// NewUploadsPHP returns the uploads check, keeping its state in the state
 // directory of env.
 func NewUploadsPHP(env *Env) *UploadsPHP {
 	u := &UploadsPHP{}
 	if env != nil && env.StateDir != "" {
-		u.dir = filepath.Join(env.StateDir, "uploads-cache")
+		u.dir = filepath.Join(env.StateDir, "uploads-state")
 	}
 	return u
 }
 
-// Close removes the caches of sites not scanned for a month.
+// Close removes the state of sites not scanned for a month, and the
+// per-file cache of 0.15.0, which grew with the number of files.
 func (u UploadsPHP) Close() error {
+	if u.dir != "" {
+		os.RemoveAll(filepath.Join(filepath.Dir(u.dir), "uploads-cache"))
+	}
 	pruneCaches(u.dir)
 	return nil
-}
-
-// sniff reports whether a media file hides PHP code, from the cache when the
-// file has not changed since it was read.
-func sniff(cache *fileCache, path string, d fs.DirEntry) (bool, error) {
-	info, err := d.Info()
-	if err != nil {
-		return false, err
-	}
-	key := fileKeyOf(info)
-	if v, ok := cache.get(path, key); ok {
-		return v == "php", nil
-	}
-	found, err := startsWithPHP(path)
-	if err != nil {
-		return false, err
-	}
-	result := ""
-	if found {
-		result = "php"
-	}
-	cache.put(path, key, result)
-	return found, nil
 }
 
 func (UploadsPHP) ID() string { return "uploads-php" }
@@ -89,8 +71,9 @@ func (u UploadsPHP) Run(_ context.Context, site discovery.Site) ([]findings.Find
 	// directory, and WalkDir does not follow a link, not even as its root.
 	dir = resolveDir(dir)
 
-	cache := loadFileCache(siteCachePath(u.dir, site.WebRoot), uploadsCacheVersion)
-	defer cache.save()
+	state := loadUploadsState(siteCachePath(u.dir, site.WebRoot))
+	started := time.Now()
+	flagged := map[string]fileKey{}
 
 	var (
 		phpFiles, hidden, disguised, infos []findings.Finding
@@ -147,7 +130,7 @@ func (u UploadsPHP) Run(_ context.Context, site discovery.Site) ([]findings.Find
 		case strings.Contains(name, ".php."):
 			hidden = append(hidden, add(findings.Medium, path, "file name hides a PHP extension"))
 		default:
-			found, err := sniff(cache, path, d)
+			found, err := state.sniff(path, d, flagged)
 			if err != nil {
 				unreadable++
 			} else if found {
@@ -171,6 +154,10 @@ func (u UploadsPHP) Run(_ context.Context, site discovery.Site) ([]findings.Find
 	out = append(out, capFindings(phpFiles, add(findings.High, dir, ""), "more PHP files in uploads")...)
 	out = append(out, capFindings(hidden, add(findings.Medium, dir, ""), "more files hiding a PHP extension in uploads")...)
 	out = append(out, infos...)
+
+	// Only a complete walk moves the mark: files that could not be read
+	// are read again next time.
+	state.save(err == nil && unreadable == 0, started, flagged)
 
 	if err != nil {
 		return out, err

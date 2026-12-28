@@ -29,7 +29,7 @@ func TestCacheVersionFollowsSignatures(t *testing.T) {
 // sniffFingerprint records, for the current uploadsCacheVersion, the
 // fingerprint of sniff.go.
 var sniffFingerprint = map[string]string{
-	"uploads-sniff-1": "fce61120765041ba",
+	"uploads-sniff-2": "fce61120765041ba",
 }
 
 // TestUploadsCacheVersionFollowsSniff fails when the code that looks for PHP
