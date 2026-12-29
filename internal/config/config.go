@@ -87,6 +87,8 @@ type Config struct {
 	// Events configures the log of scans and problems, for Wazuh and
 	// other collectors.
 	Events Events `yaml:"events"`
+	// Reports configures the copy of every scan kept for wpatrol report.
+	Reports Reports `yaml:"reports"`
 	// Skip lists checks not run on some sites.
 	Skip []Skip `yaml:"skip"`
 	// Heartbeat tells an external monitor that the scheduled scans run.
@@ -178,6 +180,27 @@ type Events struct {
 	File string `yaml:"file"`
 	// Syslog also sends the events to the local syslog (journald).
 	Syslog bool `yaml:"syslog"`
+}
+
+// Reports configures the full results of the scans kept on disk, read
+// back with wpatrol report.
+type Reports struct {
+	// Dir is where they are kept (default DefaultReportsDir).
+	Dir string `yaml:"dir"`
+	// Keep is how many are kept (default DefaultReportsKeep); 0 keeps none.
+	Keep *int `yaml:"keep"`
+}
+
+// DefaultReportsKeep is how many reports are kept: a month of daily scans.
+const DefaultReportsKeep = 30
+
+// DefaultReportsDir is where reports are kept: /var/log/wpatrol/reports as
+// root, the state directory as a user.
+func DefaultReportsDir() string {
+	if UserMode() {
+		return filepath.Join(StateDir(), "reports")
+	}
+	return "/var/log/wpatrol/reports"
 }
 
 // Enabled reports whether events are written anywhere.
@@ -309,6 +332,13 @@ func (c *Config) applyDefaults() {
 	if c.StateDir == "" {
 		c.StateDir = StateDir()
 	}
+	if c.Reports.Dir == "" {
+		c.Reports.Dir = DefaultReportsDir()
+	}
+	if c.Reports.Keep == nil {
+		keep := DefaultReportsKeep
+		c.Reports.Keep = &keep
+	}
 	if len(c.Discovery.Roots) == 0 {
 		c.Discovery.Roots = DefaultRoots()
 	}
@@ -390,6 +420,12 @@ func (c *Config) validate() error {
 	}
 	if f := c.Events.File; f != "" && !filepath.IsAbs(f) {
 		return fmt.Errorf("events.file: %q must be an absolute path", f)
+	}
+	if !filepath.IsAbs(c.Reports.Dir) {
+		return fmt.Errorf("reports.dir: %q must be an absolute path", c.Reports.Dir)
+	}
+	if *c.Reports.Keep < 0 {
+		return fmt.Errorf("reports.keep: %d must be 0 (keep none) or more", *c.Reports.Keep)
 	}
 	if d := c.Notify.Discord; d != nil {
 		u, err := url.Parse(d.WebhookURL)
@@ -639,6 +675,11 @@ notify:
 #   file: ` + DefaultEventsFile() + `
 #   # Also send the events to syslog/journald (tag wpatrol).
 #   syslog: false
+
+# The full results of the last scans, read with wpatrol report (0: none).
+# reports:
+#   dir: ` + DefaultReportsDir() + `
+#   keep: ` + strconv.Itoa(DefaultReportsKeep) + `
 
 # Automatic updates: the daily update job (installed by wpatrol schedule
 # install) installs new signed releases by itself. The new binary is tried

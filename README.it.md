@@ -182,13 +182,14 @@ sudo wpatrol schedule install --times 05:00,14:00 --timezone Europe/Rome
 sudo wpatrol schedule status    # prossime esecuzioni ed esito dell'ultima
 sudo wpatrol schedule remove
 journalctl -u wpatrol           # log delle scansioni (systemd)
+sudo wpatrol report             # risultati completi dell'ultima scansione
 journalctl -u wpatrol-feed      # log degli aggiornamenti del feed
 journalctl -u wpatrol-update    # log degli aggiornamenti automatici
 ```
 
 Con systemd vengono installati `wpatrol.service` e `wpatrol.timer`, più `wpatrol-feed.service` e `wpatrol-feed.timer` per l'aggiornamento orario del feed delle vulnerabilità (vedi [Vulnerabilità note](#vulnerabilità-note)) e `wpatrol-update.service` e `wpatrol-update.timer` per gli aggiornamenti automatici, che non fanno nulla se `update.auto` non è impostato (vedi [Aggiornamenti automatici](#aggiornamenti-automatici)). Rilanciando `wpatrol schedule install` senza `--times` e `--timezone` gli orari già installati restano quelli. Il servizio della scansione esegue `wpatrol scan --notify` facendo il possibile per non disturbare i siti:
 - priorità minima di CPU e disco (`Nice=19`, I/O in classe idle), al massimo mezzo core (`CPUQuota=50%`); oltre 384 MB di memoria il kernel recupera la cache dei file letti, e 1 GB è il limite rigido;
-- filesystem in sola lettura tranne `/var/lib/wpatrol`, nessun privilegio oltre alla lettura dei file;
+- filesystem in sola lettura tranne `/var/lib/wpatrol` (stato) e `/var/log/wpatrol` (eventi, report), più le cartelle indicate altrove nella configurazione per questi; nessun privilegio oltre alla lettura dei file;
 - se il server era spento all'orario previsto, la scansione parte all'avvio successivo.
 
 Il codice di uscita 1 (problemi trovati) non è un errore. Il 2 (controlli non eseguiti, notifiche non inviate) marca il servizio come fallito ed è visibile con `systemctl --failed`.
@@ -279,6 +280,10 @@ sudo wpatrol scan --notify
 # custom): mostra tutto e chiede conferma
 sudo wpatrol approve shop-example-com
 sudo wpatrol approve --all
+
+# Risultati completi dell'ultima scansione, o di una precedente, senza rifarla
+sudo wpatrol report
+sudo wpatrol report --list
 
 # Amministratori di ogni sito
 sudo wpatrol admins list
@@ -724,6 +729,8 @@ Le opzioni, tutte facoltative:
 | `skip` | nessuno | Controlli da non eseguire su alcuni siti: vedi [Escludere un controllo su alcuni siti](#escludere-un-controllo-su-alcuni-siti) |
 | `events.file` | nessuno | File degli eventi in JSON, una riga per evento, per Wazuh e altri SIEM: vedi [Eventi e Wazuh](#eventi-e-wazuh) |
 | `events.syslog` | `false` | Invia gli stessi eventi anche a syslog/journald |
+| `reports.dir` | `/var/log/wpatrol/reports` (`~/.local/state/wpatrol/reports` senza root) | Dove vengono conservati i risultati completi delle scansioni: vedi [Risultati completi delle scansioni](#risultati-completi-delle-scansioni) |
+| `reports.keep` | `30` | Quanti ne vengono conservati; `0` non ne conserva nessuno |
 | `http.enabled` | `false` | Attiva i controlli HTTP: vedi [Controlli HTTP](#controlli-http-opzionali) |
 | `http.connect_to` | indirizzo del DNS | Manda le richieste HTTP a questo indirizzo (per esempio `127.0.0.1`, senza porta), mantenendo il nome del sito per TLS e `Host` |
 | `http.probes` | `false` | Aggiunge le prove su XML-RPC e sull'elenco degli utenti, che fail2ban e i plugin firewall scambiano per un attacco |
@@ -741,6 +748,8 @@ Con `wpatrol scan --notify` i problemi vengono inviati ai canali configurati in 
 - **Telegram**, tramite un bot (`notify.telegram`). Lo stesso contenuto, con l'emoji della gravità su ogni riga.
 - **Email**, tramite SMTP (`notify.email`) con STARTTLS (porta 587), TLS (porta 465) oppure in chiaro verso un relay locale. Il messaggio è in testo semplice.
 - **Email tramite Amazon SES** (`notify.ses`), usando l'API di SES invece di SMTP. Stesso contenuto dell'email SMTP.
+
+I messaggi hanno limiti di spazio (Discord, ad esempio, 6.000 caratteri): quando i problemi sono troppi, le ultime righe di un sito o gli ultimi siti vengono tralasciati e il messaggio indica di eseguire `sudo wpatrol report` sul server, che mostra i [risultati completi](#risultati-completi-delle-scansioni) di quella scansione.
 
 ### Slack
 
@@ -817,6 +826,26 @@ Come funziona:
 - **Se l'invio fallisce non si perde nulla.** Lo stato viene salvato solo quando tutti i canali hanno ricevuto il messaggio, quindi alla prossima esecuzione i problemi vengono notificati di nuovo.
 - **Livello e soglia.** Vengono notificati i problemi mostrati al [livello](#livelli) scelto. `notify.min_severity` (default `info`, cioè nessun filtro in più) può escludere anche i meno gravi tra questi. Con `notify.report_unchecked` (default attivo) vengono notificati anche i controlli che non è stato possibile eseguire.
 - **Nessun falso "risolto".** Se un controllo fallisce su un sito, per esempio per un errore di rete, i problemi già notificati per quel controllo non vengono considerati risolti.
+
+### Risultati completi delle scansioni
+
+Ogni scansione dell'intero server, pianificata o lanciata a mano, salva i risultati completi in `/var/log/wpatrol/reports/` (`~/.local/state/wpatrol/reports/` senza root): tutti i problemi a ogni livello, i controlli che non sono riusciti a girare, i percorsi non scansionati. Vengono conservate le ultime 30. `wpatrol report` li mostra come farebbe `scan`, senza rifare la scansione:
+
+```zsh
+sudo wpatrol report                                 # l'ultima scansione
+sudo wpatrol report --list                          # le scansioni conservate, con i loro problemi
+sudo wpatrol report scan-2026-12-29T03-17-42        # una scansione precedente
+sudo wpatrol report --level max --severity high     # filtri, come per scan
+sudo wpatrol report --json
+```
+
+- Un file JSON per scansione, con l'ora di inizio nel nome, leggibile solo da root (600, in una cartella con permessi 700): i messaggi possono contenere login ed email degli amministratori.
+- `reports.dir` e `reports.keep` cambiano dove e quanti; con `keep: 0` non ne viene salvato nessuno.
+- Le scansioni parziali (`--root`, `--exclude`, `--max-depth`) non vengono salvate.
+- Se un report non si può scrivere viene mostrato un errore, ma il codice di uscita della scansione non cambia.
+- Con systemd, il servizio di scansione può scrivere in `/var/log/wpatrol` dalla 0.16.0: sui server dove la pianificazione era stata installata prima, eseguire una volta `sudo wpatrol schedule install`. Lo stesso vale per un `reports.dir` o un file di eventi indicati altrove: `schedule install` crea la cartella e permette al servizio di scriverci.
+
+Gli eventi registrano cosa cambia da una scansione all'altra; i report sono la fotografia completa di ogni scansione.
 
 ### Eventi e Wazuh
 
@@ -988,6 +1017,7 @@ internal/findings/   problemi trovati (gravità, file, messaggio) e controlli no
 internal/config/     lettura e validazione del file di configurazione
 internal/notify/     notifiche Discord, Slack, Telegram ed email, memoria dei problemi già inviati
 internal/events/     eventi JSON per i SIEM
+internal/reports/    risultati completi delle ultime scansioni, per wpatrol report
 internal/schedule/   systemd timer e cron per la scansione giornaliera
 internal/update/     self-update con verifica della firma minisign
 tools/sign/          firma delle release (usato da GoReleaser, non fa parte del binario)

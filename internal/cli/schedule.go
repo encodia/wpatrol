@@ -119,8 +119,11 @@ func newScheduleCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-			} else if res, err = schedule.Install(opts, systemRunner); err != nil {
-				return err
+			} else {
+				opts.Writable = writableDirs(cmd, root)
+				if res, err = schedule.Install(opts, systemRunner); err != nil {
+					return err
+				}
 			}
 			out, _ := styles(cmd)
 			w := cmd.OutOrStdout()
@@ -206,4 +209,40 @@ func newScheduleCmd() *cobra.Command {
 
 	cmd.AddCommand(install, remove, status)
 	return cmd
+}
+
+// writableDirs are the directories of the configuration the scan writes to
+// outside /var/lib/wpatrol and /var/log/wpatrol, created now: the service
+// can only be given write access to existing ones. A configuration that
+// cannot be read gives none; the scan reports it.
+func writableDirs(cmd *cobra.Command, root string) []string {
+	cfg, err := loadConfig(cmd)
+	if err != nil {
+		return nil
+	}
+	dirs := []string{cfg.StateDir}
+	if cfg.Events.File != "" {
+		dirs = append(dirs, filepath.Dir(cfg.Events.File))
+	}
+	if *cfg.Reports.Keep > 0 {
+		dirs = append(dirs, cfg.Reports.Dir)
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, d := range dirs {
+		d = filepath.Clean(d)
+		if seen[d] || within(d, config.DefaultStateDir) || within(d, "/var/log/wpatrol") {
+			continue
+		}
+		seen[d] = true
+		if err := os.MkdirAll(filepath.Join(root, d), 0o700); err == nil {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// within reports whether path is dir or inside it.
+func within(path, dir string) bool {
+	return path == dir || strings.HasPrefix(path, dir+string(filepath.Separator))
 }

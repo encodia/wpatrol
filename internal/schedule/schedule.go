@@ -42,6 +42,10 @@ type Options struct {
 	// UpdateHour and UpdateMinute are the time of the daily update job
 	// (see UpdateTime).
 	UpdateHour, UpdateMinute int
+	// Writable are other directories the scan writes to, besides
+	// /var/lib/wpatrol and /var/log/wpatrol: a state directory, events
+	// file or reports directory configured elsewhere. They must exist.
+	Writable []string
 }
 
 // Runner runs a system command (systemctl); replaced in tests.
@@ -108,11 +112,14 @@ CPUQuota=50%
 MemoryHigh=384M
 MemoryMax=1G
 
-# Where wpatrol remembers what was already notified.
+# Where wpatrol remembers what was already notified (/var/lib/wpatrol),
+# and where it keeps events and reports (/var/log/wpatrol).
 StateDirectory=wpatrol
 StateDirectoryMode=0700
+LogsDirectory=wpatrol
+LogsDirectoryMode=0700
 UMask=0077
-
+` + writablePaths(o.Writable) + `
 ` + hardening
 }
 
@@ -329,4 +336,14 @@ func writeFile(path, content string, perm os.FileMode) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// writablePaths lets the scan write to directories configured outside
+// /var/lib/wpatrol and /var/log/wpatrol, which ProtectSystem=strict keeps
+// read-only.
+func writablePaths(dirs []string) string {
+	if len(dirs) == 0 {
+		return ""
+	}
+	return "# Directories set in the configuration.\nReadWritePaths=" + strings.Join(dirs, " ") + "\n"
 }

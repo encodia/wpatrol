@@ -66,6 +66,9 @@ type RunInfo struct {
 	Latest string
 	// ForceSummary sends the summary regardless of the schedule.
 	ForceSummary bool
+	// ReportCommand shows the full results of this scan on the server
+	// ("" when they were not saved).
+	ReportCommand string
 }
 
 // StatePath is the state file inside the configured state directory.
@@ -103,7 +106,7 @@ func Report(ctx context.Context, cfg *config.Config, rep checks.Report, channels
 	}
 	res := Result{Changes: st.Diff(current, errs, rep.Errors, info.Now)}
 
-	base := Message{Server: cfg.ServerName, Version: version.Version, Level: rep.Level, Names: names(rep)}
+	base := Message{Server: cfg.ServerName, Version: version.Version, Level: rep.Level, Names: names(rep), ReportCommand: info.ReportCommand}
 	var msgs []Message
 	if !res.Changes.Empty() {
 		m := base

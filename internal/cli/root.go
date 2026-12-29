@@ -62,7 +62,7 @@ func newRootCmd() *cobra.Command {
 		"configuration file (default "+config.DefaultPath+", or ~/.config/wpatrol/config.yaml when not root; used only if it exists)")
 	root.PersistentFlags().StringVar(&colorMode, "color", colorAuto,
 		"colored output with emoji: auto (only on a terminal), always or never; NO_COLOR is honoured")
-	root.AddCommand(newVersionCmd(), newSitesCmd(), newScanCmd(), newNotifyCmd(), newConfigCmd(), newScheduleCmd(), newSelfUpdateCmd(), newAdminsCmd(), newVulnerabilitiesCmd(), newIntegrityCmd(), newApproveCmd())
+	root.AddCommand(newVersionCmd(), newSitesCmd(), newScanCmd(), newNotifyCmd(), newConfigCmd(), newScheduleCmd(), newSelfUpdateCmd(), newAdminsCmd(), newVulnerabilitiesCmd(), newIntegrityCmd(), newApproveCmd(), newReportCmd())
 	return root
 }
 

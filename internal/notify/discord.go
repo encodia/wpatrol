@@ -124,7 +124,7 @@ func (d Discord) payloads(m Message) []discordPayload {
 	// One embed per site, plus one for the resolved problems.
 	var embeds []discordEmbed
 	for _, g := range m.bySite() {
-		embeds = append(embeds, siteEmbed(g))
+		embeds = append(embeds, siteEmbed(g, m.fullReport()))
 	}
 	if m.Resolved > 0 {
 		embeds = append(embeds, discordEmbed{
@@ -138,7 +138,7 @@ func (d Discord) payloads(m Message) []discordPayload {
 
 	// Pack the embeds into messages. Room is kept in every message for the
 	// footer and, in the last allowed one, for a "more sites" note.
-	reserve := embedSize(discordEmbed{Footer: footer}) + embedSize(moreEmbed(999))
+	reserve := embedSize(discordEmbed{Footer: footer}) + embedSize(moreEmbed(999, m.fullReport()))
 	var out []discordPayload
 	cur, size := newPayload(), 0
 	cur.Content = icon + " **wpatrol** · " + escapeMarkdown(m.Headline())
@@ -146,7 +146,7 @@ func (d Discord) payloads(m Message) []discordPayload {
 		es := embedSize(e)
 		if len(cur.Embeds) == discordMaxEmbeds-1 || size+es > discordBudget-reserve {
 			if len(out) == discordMaxMessages-1 {
-				cur.Embeds = append(cur.Embeds, moreEmbed(len(embeds)-i))
+				cur.Embeds = append(cur.Embeds, moreEmbed(len(embeds)-i, m.fullReport()))
 				break
 			}
 			out = append(out, cur)
@@ -166,18 +166,18 @@ func (d Discord) payloads(m Message) []discordPayload {
 }
 
 // siteEmbed lists a site's new problems.
-func siteEmbed(g siteGroup) discordEmbed {
+func siteEmbed(g siteGroup, fullReport string) discordEmbed {
 	return discordEmbed{
 		Title:       truncateUTF16("📁 "+g.Name, discordMaxTitle),
-		Description: truncateUTF16(siteText(g, discordMarkup), discordMaxDescription),
+		Description: truncateUTF16(siteText(g, discordMarkup, fullReport), discordMaxDescription),
 		Color:       discordColor(siteTone(g)),
 	}
 }
 
-func moreEmbed(n int) discordEmbed {
+func moreEmbed(n int, fullReport string) discordEmbed {
 	return discordEmbed{
 		Title:       fmt.Sprintf("…and %d more site(s)", n),
-		Description: "Run `wpatrol scan` on the server for the full report.",
+		Description: "Run " + discordMarkup.code(fullReport) + " on the server for the full report.",
 		Color:       discordColorWarning,
 	}
 }

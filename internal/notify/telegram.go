@@ -108,7 +108,7 @@ func telegramTexts(m Message) []string {
 
 	var blocks []string
 	for _, g := range m.bySite() {
-		blocks = append(blocks, bold("📁 "+esc(g.Name))+"\n"+siteText(g, telegramMarkup))
+		blocks = append(blocks, bold("📁 "+esc(g.Name))+"\n"+siteText(g, telegramMarkup, m.fullReport()))
 	}
 	if m.Resolved > 0 {
 		blocks = append(blocks, bold(fmt.Sprintf("✅ %d problem(s) resolved", m.Resolved))+"\nPreviously reported problems that are no longer found.")
@@ -116,7 +116,7 @@ func telegramTexts(m Message) []string {
 
 	icon := headlineIcon(m)
 	more := func(n int) string {
-		return bold(fmt.Sprintf("…and %d more site(s)", n)) + "\nRun <code>wpatrol scan</code> on the server for the full report."
+		return bold(fmt.Sprintf("…and %d more site(s)", n)) + "\nRun " + telegramMarkup.code(m.fullReport()) + " on the server for the full report."
 	}
 	// Room is kept in every message for the signature and, in the last
 	// allowed one, for the "more sites" note.
