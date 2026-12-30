@@ -38,7 +38,7 @@ const siteMax = 1800
 
 // siteText lists a site's new problems. Whole lines are dropped, not cut,
 // when the text would exceed siteMax.
-func siteText(g siteGroup, mk markup) string {
+func siteText(g siteGroup, mk markup, fullReport string) string {
 	var lines []string
 	for _, f := range g.Findings {
 		line := fmt.Sprintf("%s %s %s", severityEmoji[f.Severity], mk.bold(strings.ToUpper(f.Severity.String())), mk.escape(f.Message))
@@ -56,7 +56,7 @@ func siteText(g siteGroup, mk markup) string {
 		b.WriteString(mk.code(g.WebRoot) + "\n")
 	}
 	for i, line := range lines {
-		more := fmt.Sprintf("\n…and %d more on this site: run `wpatrol scan` for the full list", len(lines)-i)
+		more := fmt.Sprintf("\n…and %d more on this site: run %s on the server for the full list", len(lines)-i, mk.code(fullReport))
 		if mk.length(b.String())+mk.length(line)+1+mk.length(more) > siteMax {
 			b.WriteString(more)
 			break
@@ -124,12 +124,12 @@ func summaryText(m Message, sum Summary, mk markup) (status string, t tone, text
 		}
 		sort.Strings(lines)
 		if len(lines) > 15 {
-			lines = append(lines[:15], fmt.Sprintf("• …and %d more site(s)", len(lines)-15))
+			lines = append(lines[:15], fmt.Sprintf("• …and %d more site(s): run %s on the server", len(lines)-15, mk.code(m.fullReport())))
 		}
 		b.WriteString("\n" + strings.Join(lines, "\n"))
 	}
 	if sum.Skipped > 0 {
-		b.WriteString(fmt.Sprintf("\n%d path(s) not scanned (see `wpatrol scan`)", sum.Skipped))
+		b.WriteString(fmt.Sprintf("\n%d path(s) not scanned (see %s)", sum.Skipped, mk.code(m.fullReport())))
 	}
 	return status, t, b.String()
 }

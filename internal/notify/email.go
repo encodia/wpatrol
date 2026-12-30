@@ -178,7 +178,7 @@ func emailBody(m Message) string {
 			fmt.Fprintf(&b, "%d check(s) excluded by the configuration (skip)\n", sum.Excluded)
 		}
 		if sum.BelowLevel > 0 {
-			fmt.Fprintf(&b, "%d finding(s) below level %d, not listed: wpatrol scan --level max shows them\n", sum.BelowLevel, m.Level)
+			fmt.Fprintf(&b, "%d finding(s) below level %d, not listed: %s --level max shows them\n", sum.BelowLevel, m.Level, m.fullReport())
 		}
 		if len(sum.Open) > 0 {
 			fmt.Fprintf(&b, "\nOpen problems (%s):\n", countSummary(sum.Open))
@@ -217,7 +217,7 @@ func emailBody(m Message) string {
 		if m.Resolved > 0 {
 			fmt.Fprintf(&b, "\n✅ %d previously reported problem(s) are no longer found.\n", m.Resolved)
 		}
-		b.WriteString("\nOnly new problems are listed. Run `wpatrol scan` on the server for the full report.\n")
+		fmt.Fprintf(&b, "\nOnly new problems are listed. Run `%s` on the server for the full report.\n", m.fullReport())
 	}
 	fmt.Fprintf(&b, "\n-- \n%s\n", m.signature(", "))
 	return b.String()

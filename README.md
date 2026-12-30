@@ -182,13 +182,14 @@ sudo wpatrol schedule install --times 05:00,14:00 --timezone Europe/Rome
 sudo wpatrol schedule status    # next runs and result of the last one
 sudo wpatrol schedule remove
 journalctl -u wpatrol           # log of the scans (systemd)
+sudo wpatrol report             # full results of the last scan
 journalctl -u wpatrol-feed      # log of the feed updates
 journalctl -u wpatrol-update    # log of the automatic updates
 ```
 
 With systemd, `wpatrol.service` and `wpatrol.timer` are installed, plus `wpatrol-feed.service` and `wpatrol-feed.timer` for the hourly update of the vulnerability feed (see [Known vulnerabilities](#known-vulnerabilities)) and `wpatrol-update.service` and `wpatrol-update.timer` for the automatic updates, which do nothing unless `update.auto` is set (see [Automatic updates](#automatic-updates)). Running `wpatrol schedule install` again without `--times` and `--timezone` keeps the times already installed. The scan service runs `wpatrol scan --notify`, doing its best not to disturb the sites:
 - lowest CPU and disk priority (`Nice=19`, idle I/O class), at most half a core (`CPUQuota=50%`); above 384 MB of memory the kernel reclaims the cache of the files read, and 1 GB is the hard limit;
-- read-only file system except `/var/lib/wpatrol`, no privileges beyond reading files;
+- read-only file system except `/var/lib/wpatrol` (state) and `/var/log/wpatrol` (events, reports), plus the directories set elsewhere in the configuration for them; no privileges beyond reading files;
 - if the server was off at the scheduled time, the scan starts at the next boot.
 
 Exit code 1 (problems found) is not an error. Exit code 2 (checks that could not run, notifications not sent) marks the service as failed, visible with `systemctl --failed`.
@@ -279,6 +280,10 @@ sudo wpatrol scan --notify
 # themes): shows everything and asks for confirmation
 sudo wpatrol approve shop-example-com
 sudo wpatrol approve --all
+
+# Full results of the last scan, or of an earlier one, without scanning again
+sudo wpatrol report
+sudo wpatrol report --list
 
 # Administrators of every site
 sudo wpatrol admins list
@@ -724,6 +729,8 @@ The options, all optional:
 | `skip` | none | Checks not run on some sites: see [Excluding a check on some sites](#excluding-a-check-on-some-sites) |
 | `events.file` | none | Events file in JSON, one line per event, for Wazuh and other SIEMs: see [Events and Wazuh](#events-and-wazuh) |
 | `events.syslog` | `false` | Also send the events to syslog/journald |
+| `reports.dir` | `/var/log/wpatrol/reports` (`~/.local/state/wpatrol/reports` without root) | Where the full results of the scans are kept: see [Full results of the scans](#full-results-of-the-scans) |
+| `reports.max_age` | `90d` | How long they are kept, in days (`30d`) or hours (`720h`), at most `3650d`; `0` saves none |
 | `http.enabled` | `false` | Turns on the HTTP checks: see [Optional HTTP checks](#optional-http-checks) |
 | `http.connect_to` | the DNS address | Send the HTTP requests to this address (for example `127.0.0.1`, without port), keeping the site name for TLS and `Host` |
 | `http.probes` | `false` | Adds the XML-RPC and user enumeration probes, which fail2ban and firewall plugins take for an attack |
@@ -741,6 +748,8 @@ With `wpatrol scan --notify` problems are sent to the channels configured in `no
 - **Telegram**, through a bot (`notify.telegram`): the same content, with the emoji of the severity on every line.
 - **Email** over SMTP (`notify.email`) with STARTTLS (port 587), TLS (port 465) or in clear to a local relay. The message is plain text.
 - **Email through Amazon SES** (`notify.ses`), with the SES API instead of SMTP. Same content as the SMTP email.
+
+Messages have room limits (Discord, for example, 6,000 characters): when there are too many problems, the last lines of a site or the last sites are left out, and the message says to run `sudo wpatrol report` on the server, which shows the [full results](#full-results-of-the-scans) of that scan.
 
 ### Slack
 
@@ -817,6 +826,34 @@ How it works:
 - **Nothing is lost if sending fails.** The state is saved only when every channel got the message, so the next run notifies the problems again.
 - **Level and threshold.** The problems shown at the chosen [level](#levels) are notified. `notify.min_severity` (default `info`, no further filter) can exclude the less serious among them too. With `notify.report_unchecked` (on by default), checks that could not run are notified as well.
 - **No false "resolved".** If a check fails on a site, for example because of a network error, the problems already notified for that check are not considered resolved.
+
+### Full results of the scans
+
+Every scan of the whole server, scheduled or by hand, saves its full results in `/var/log/wpatrol/reports/` (`~/.local/state/wpatrol/reports/` without root): every finding at every level, the checks that could not run, the paths not scanned. They are kept for **90 days** by default. `wpatrol report` shows them as `scan` would, without scanning again:
+
+```sh
+sudo wpatrol report                                 # the last scan
+sudo wpatrol report --list                          # the scans kept, with their findings
+sudo wpatrol report scan-2026-12-29T03-17-42        # an earlier scan
+sudo wpatrol report --level max --severity high     # filters, as for scan
+sudo wpatrol report --json
+```
+
+- One JSON file per scan, named after its start time, readable by root only (600, in a directory at 700): messages can contain logins and emails of administrators.
+- `reports.dir` and `reports.max_age` change where and for how long:
+
+  ```yaml
+  reports:
+    dir: /var/log/wpatrol/reports   # default
+    max_age: 90d                    # default; 30d, 365d, 720h…; 0 saves none
+  ```
+
+  Reports older than `max_age` are removed at the end of every scan. A report takes from a few kB to a few hundred kB, depending on the number of sites and findings: with 35 sites and about 500 findings, two scans a day for 90 days take a few tens of MB.
+- Partial scans (`--root`, `--exclude`, `--max-depth`) are not saved.
+- A report that cannot be written is shown as an error, but it does not change the exit code of the scan.
+- With systemd, the scan service can write to `/var/log/wpatrol` from 0.16.0 on: on servers where the schedule was installed earlier, run `sudo wpatrol schedule install` once. The same goes for a `reports.dir` or an events file set elsewhere: `schedule install` creates the directory and lets the service write there.
+
+Events record what changes from one scan to the next; reports are the whole picture of every scan.
 
 ### Events and Wazuh
 
@@ -988,6 +1025,7 @@ internal/findings/   findings (severity, category, levels) and checks that could
 internal/config/     reading and validation of the configuration file
 internal/notify/     Discord, Slack, Telegram and email notifications, memory of what was sent
 internal/events/     JSON events for SIEMs
+internal/reports/    full results of the last scans, for wpatrol report
 internal/schedule/   systemd timers and cron for the daily scan
 internal/update/     self-update with minisign signature verification
 internal/version/    version, commit and build date

@@ -444,7 +444,7 @@ func TestErrorForEverySite(t *testing.T) {
 	if len(groups) != 2 {
 		t.Fatalf("groups: %+v", groups)
 	}
-	embed := siteEmbed(groups[1])
+	embed := siteEmbed(groups[1], m.fullReport())
 	if groups[1].Name != "Every site" || strings.Contains(embed.Description, "``") || !strings.Contains(embed.Description, "[vulnerabilities] feed unavailable") {
 		t.Errorf("discord: %q / %q", embed.Title, embed.Description)
 	}
@@ -470,5 +470,30 @@ func TestStateDiffAcrossDeployments(t *testing.T) {
 	}
 	if ch := st.Diff(nil, nil, nil, now); ch.Resolved != 1 {
 		t.Errorf("fixed problem: %+v", ch)
+	}
+}
+
+// Messages without room for every problem point to the saved report, or to
+// a new scan when there is none.
+func TestTruncatedMessagesPointToTheReport(t *testing.T) {
+	var many []findings.Finding
+	for i := 0; i < 200; i++ {
+		many = append(many, findings.Finding{Check: "uploads-php", Severity: findings.High, Site: "/s1",
+			Path: fmt.Sprintf("/s1/wp-content/uploads/2026/12/file-%03d.php", i), Message: "PHP file in uploads"})
+	}
+	m := Message{Server: "web-01", Version: "test", Names: map[string]string{"/s1": "blog"}, Changes: Changes{New: many}}
+	for cmd, want := range map[string]string{"": "wpatrol scan", "sudo wpatrol report": "sudo wpatrol report"} {
+		m.ReportCommand = cmd
+		text := siteText(m.bySite()[0], discordMarkup, m.fullReport())
+		if !strings.Contains(text, "more on this site: run `"+want+"` on the server") {
+			t.Errorf("site text with %q:\n%s", cmd, text[len(text)-200:])
+		}
+		if body := emailBody(m); !strings.Contains(body, "Run `"+want+"` on the server for the full report.") {
+			t.Errorf("email with %q does not point to %s", cmd, want)
+		}
+	}
+	tg := telegramTexts(Message{Server: "web-01", Version: "test", ReportCommand: "sudo wpatrol report", Changes: Changes{New: many}})
+	if !strings.Contains(strings.Join(tg, "\n"), "<code>sudo wpatrol report</code>") {
+		t.Errorf("telegram does not point to the report:\n%s", strings.Join(tg, "\n"))
 	}
 }

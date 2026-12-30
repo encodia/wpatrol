@@ -27,6 +27,18 @@ type Message struct {
 	Summary *Summary
 	// Update, when set, makes this a "new version available" notice.
 	Update *Update
+	// ReportCommand shows the full results of the scan on the server,
+	// when they were saved: messages only have room for part of them.
+	ReportCommand string
+}
+
+// fullReport is the command that shows on the server what a message has no
+// room for.
+func (m Message) fullReport() string {
+	if m.ReportCommand != "" {
+		return m.ReportCommand
+	}
+	return "wpatrol scan"
 }
 
 // Update describes a wpatrol release: available, installed by the update

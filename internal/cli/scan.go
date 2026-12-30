@@ -18,6 +18,7 @@ import (
 	"github.com/encodia/wpatrol/internal/events"
 	"github.com/encodia/wpatrol/internal/findings"
 	"github.com/encodia/wpatrol/internal/notify"
+	"github.com/encodia/wpatrol/internal/reports"
 	"github.com/encodia/wpatrol/internal/schedule"
 	"github.com/encodia/wpatrol/internal/update"
 	"github.com/encodia/wpatrol/internal/version"
@@ -131,6 +132,22 @@ func newScanCmd() *cobra.Command {
 				}
 			}
 
+			// The full results, at every level, for wpatrol report: what
+			// notifications have no room for.
+			reportCmd := ""
+			if maxAge := cfg.ReportsMaxAge(); partialScan(cmd) == "" && maxAge > 0 {
+				saved := reports.Report{Server: cfg.ServerName, Version: version.Version, Start: started, End: time.Now(), Report: rep}
+				saved.Timings = nil
+				path, err := reports.Save(cfg.Reports.Dir, maxAge, saved)
+				if err != nil {
+					_, errOut := styles(cmd)
+					fmt.Fprintln(cmd.ErrOrStderr(), errOut.paint(ansiRed, "report: "+err.Error()))
+				}
+				if path != "" {
+					reportCmd = reportCommand()
+				}
+			}
+
 			// The level filters what is shown and notified; the events keep
 			// every finding, for the SIEM to filter.
 			checks.ApplyLevel(&rep, lvl)
@@ -157,7 +174,7 @@ func newScanCmd() *cobra.Command {
 
 			if sendNotifications {
 				nres, err := notify.Report(ctx, cfg, rep, notify.FromConfig(cfg),
-					notify.RunInfo{Now: time.Now(), Latest: latestRelease(ctx, cfg), ForceSummary: forceSummary})
+					notify.RunInfo{Now: time.Now(), Latest: latestRelease(ctx, cfg), ForceSummary: forceSummary, ReportCommand: reportCmd})
 				_, errOut := styles(cmd)
 				printNotifyResult(cmd.ErrOrStderr(), errOut, nres)
 				if err != nil {

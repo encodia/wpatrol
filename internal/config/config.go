@@ -87,6 +87,8 @@ type Config struct {
 	// Events configures the log of scans and problems, for Wazuh and
 	// other collectors.
 	Events Events `yaml:"events"`
+	// Reports configures the copy of every scan kept for wpatrol report.
+	Reports Reports `yaml:"reports"`
 	// Skip lists checks not run on some sites.
 	Skip []Skip `yaml:"skip"`
 	// Heartbeat tells an external monitor that the scheduled scans run.
@@ -178,6 +180,57 @@ type Events struct {
 	File string `yaml:"file"`
 	// Syslog also sends the events to the local syslog (journald).
 	Syslog bool `yaml:"syslog"`
+}
+
+// Reports configures the full results of the scans kept on disk, read
+// back with wpatrol report.
+type Reports struct {
+	// Dir is where they are kept (default DefaultReportsDir).
+	Dir string `yaml:"dir"`
+	// MaxAge is how long they are kept, such as 90d or 720h (default
+	// DefaultReportsMaxAge); 0 saves none.
+	MaxAge string `yaml:"max_age"`
+}
+
+// DefaultReportsMaxAge is how long reports are kept by default.
+const DefaultReportsMaxAge = "90d"
+
+// maxReportsAge bounds reports.max_age: ten years.
+const maxReportsAge = 3650 * 24 * time.Hour
+
+// ParseAge parses a retention such as 90d, 720h or 0.
+func ParseAge(s string) (time.Duration, error) {
+	s = strings.TrimSpace(s)
+	var d time.Duration
+	var err error
+	if n, ok := strings.CutSuffix(s, "d"); ok {
+		var days int
+		days, err = strconv.Atoi(n)
+		d = time.Duration(days) * 24 * time.Hour
+	} else if s == "0" {
+		d = 0
+	} else {
+		d, err = time.ParseDuration(s)
+	}
+	if err != nil || d < 0 || d > maxReportsAge {
+		return 0, fmt.Errorf("%q is not a duration such as 90d, 720h or 0 (at most 3650d)", s)
+	}
+	return d, nil
+}
+
+// ReportsMaxAge returns the parsed reports.max_age (0: no reports).
+func (c *Config) ReportsMaxAge() time.Duration {
+	d, _ := ParseAge(c.Reports.MaxAge)
+	return d
+}
+
+// DefaultReportsDir is where reports are kept: /var/log/wpatrol/reports as
+// root, the state directory as a user.
+func DefaultReportsDir() string {
+	if UserMode() {
+		return filepath.Join(StateDir(), "reports")
+	}
+	return "/var/log/wpatrol/reports"
 }
 
 // Enabled reports whether events are written anywhere.
@@ -309,6 +362,12 @@ func (c *Config) applyDefaults() {
 	if c.StateDir == "" {
 		c.StateDir = StateDir()
 	}
+	if c.Reports.Dir == "" {
+		c.Reports.Dir = DefaultReportsDir()
+	}
+	if strings.TrimSpace(c.Reports.MaxAge) == "" {
+		c.Reports.MaxAge = DefaultReportsMaxAge
+	}
 	if len(c.Discovery.Roots) == 0 {
 		c.Discovery.Roots = DefaultRoots()
 	}
@@ -390,6 +449,12 @@ func (c *Config) validate() error {
 	}
 	if f := c.Events.File; f != "" && !filepath.IsAbs(f) {
 		return fmt.Errorf("events.file: %q must be an absolute path", f)
+	}
+	if !filepath.IsAbs(c.Reports.Dir) {
+		return fmt.Errorf("reports.dir: %q must be an absolute path", c.Reports.Dir)
+	}
+	if _, err := ParseAge(c.Reports.MaxAge); err != nil {
+		return fmt.Errorf("reports.max_age: %w", err)
 	}
 	if d := c.Notify.Discord; d != nil {
 		u, err := url.Parse(d.WebhookURL)
@@ -639,6 +704,12 @@ notify:
 #   file: ` + DefaultEventsFile() + `
 #   # Also send the events to syslog/journald (tag wpatrol).
 #   syslog: false
+
+# The full results of every scan, read with wpatrol report, kept for
+# max_age (such as 90d or 720h; 0 saves none).
+# reports:
+#   dir: ` + DefaultReportsDir() + `
+#   max_age: ` + DefaultReportsMaxAge + `
 
 # Automatic updates: the daily update job (installed by wpatrol schedule
 # install) installs new signed releases by itself. The new binary is tried

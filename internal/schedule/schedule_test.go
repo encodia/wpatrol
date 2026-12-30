@@ -174,3 +174,23 @@ func TestUnitsVerify(t *testing.T) {
 		}
 	}
 }
+
+// ProtectSystem=strict leaves writable only what the unit names: the state
+// directory, the log directory (events, reports) and the directories
+// configured elsewhere.
+func TestServiceUnitWritableDirectories(t *testing.T) {
+	o := Options{Times: []string{"05:00"}, Binary: "/usr/local/bin/wpatrol"}
+	svc := ServiceUnit(o)
+	for _, want := range []string{"StateDirectory=wpatrol\n", "LogsDirectory=wpatrol\nLogsDirectoryMode=0700\n"} {
+		if !strings.Contains(svc, want) {
+			t.Errorf("service lacks %q:\n%s", want, svc)
+		}
+	}
+	if strings.Contains(svc, "ReadWritePaths") {
+		t.Errorf("no directories configured elsewhere, yet:\n%s", svc)
+	}
+	o.Writable = []string{"/srv/wpatrol/reports", "/data/events"}
+	if svc := ServiceUnit(o); !strings.Contains(svc, "\nReadWritePaths=/srv/wpatrol/reports /data/events\n") {
+		t.Errorf("configured directories not writable:\n%s", svc)
+	}
+}

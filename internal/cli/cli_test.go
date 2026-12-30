@@ -127,6 +127,7 @@ func TestScanHeartbeat(t *testing.T) {
 	cfg := filepath.Join(t.TempDir(), "config.yaml")
 	os.WriteFile(cfg, []byte(fmt.Sprintf(`
 state_dir: %s
+reports: {dir: %s}
 discovery: {roots: [%s]}
 notify:
   update_check: false
@@ -134,7 +135,7 @@ notify:
   email: {host: 127.0.0.1, port: 1, security: none, from: a@example.com, to: [b@example.com]}
 heartbeat:
   url: %s/push?status={status}&msg={message}
-`, t.TempDir(), t.TempDir(), srv.URL)), 0o600)
+`, t.TempDir(), t.TempDir(), t.TempDir(), srv.URL)), 0o600)
 
 	run(t, "scan", "--config", cfg, "--notify")
 	run(t, "scan", "--config", cfg, "--notify", "--summary")
@@ -152,5 +153,48 @@ func TestScanSeverityFlag(t *testing.T) {
 	}
 	if _, err := run(t, "scan", "--root", t.TempDir(), "--severity", "critical"); err != nil {
 		t.Errorf("valid severity: %v", err)
+	}
+}
+
+func TestScanSavesReports(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "reports")
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	os.WriteFile(cfg, []byte(fmt.Sprintf(`
+state_dir: %s
+reports: {dir: %s, max_age: 30d}
+discovery: {roots: [%s]}
+`, t.TempDir(), dir, t.TempDir())), 0o600)
+
+	if out, err := run(t, "report", "--config", cfg); err == nil || !strings.Contains(err.Error(), "no reports") {
+		t.Fatalf("no scan yet: %v\n%s", err, out)
+	}
+	for i := 0; i < 2; i++ {
+		if out, err := run(t, "scan", "--config", cfg); err != nil {
+			t.Fatalf("scan: %v\n%s", err, out)
+		}
+	}
+	// A partial scan is not saved.
+	run(t, "scan", "--config", cfg, "--root", t.TempDir())
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 2 {
+		t.Fatalf("expected 2 reports, got %d", len(entries))
+	}
+	if info, _ := entries[0].Info(); info.Mode().Perm() != 0o600 {
+		t.Errorf("report readable by others: %v", info.Mode())
+	}
+	out, err := run(t, "report", "--config", cfg, "--color", "never")
+	if err != nil || !strings.Contains(out, "Checked 0 site(s) at level 3") || !strings.Contains(out, "No findings.") {
+		t.Errorf("report: %v\n%s", err, out)
+	}
+	out, err = run(t, "report", "--config", cfg, "--list", "--color", "never")
+	if err != nil || strings.Count(out, "scan-") != 2 || !strings.Contains(out, "no findings") {
+		t.Errorf("list: %v\n%s", err, out)
+	}
+	first := strings.TrimSuffix(entries[0].Name(), ".json")
+	if out, err := run(t, "report", "--config", cfg, first, "--json"); err != nil || !strings.Contains(out, `"start"`) {
+		t.Errorf("named report as JSON: %v\n%s", err, out)
+	}
+	if _, err := run(t, "report", "--config", cfg, "scan-1999-01-01T00-00-00"); err == nil {
+		t.Error("an unknown report must be an error")
 	}
 }

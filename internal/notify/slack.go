@@ -146,7 +146,7 @@ func (s Slack) payloads(m Message) []slackPayload {
 	// One attachment per site, plus one for the resolved problems.
 	var atts []slackAttachment
 	for _, g := range m.bySite() {
-		atts = append(atts, slackSection(slackColor(siteTone(g)), "📁 "+g.Name, siteText(g, slackMarkup)))
+		atts = append(atts, slackSection(slackColor(siteTone(g)), "📁 "+g.Name, siteText(g, slackMarkup, m.fullReport())))
 	}
 	if m.Resolved > 0 {
 		atts = append(atts, slackSection(slackColorOK, fmt.Sprintf("✅ %d problem(s) resolved", m.Resolved),
@@ -155,7 +155,7 @@ func (s Slack) payloads(m Message) []slackPayload {
 
 	icon := headlineIcon(m)
 	more := func(n int) slackAttachment {
-		return slackSection(slackColorWarning, fmt.Sprintf("…and %d more site(s)", n), "Run `wpatrol scan` on the server for the full report.")
+		return slackSection(slackColorWarning, fmt.Sprintf("…and %d more site(s)", n), "Run "+slackMarkup.code(m.fullReport())+" on the server for the full report.")
 	}
 	var out []slackPayload
 	cur := slackPayload{Text: icon + " *wpatrol* · " + slackEscape(m.Headline())}
