@@ -198,3 +198,17 @@ discovery: {roots: [%s]}
 		t.Error("an unknown report must be an error")
 	}
 }
+
+func TestConfigCheckShowsReports(t *testing.T) {
+	for content, want := range map[string]string{
+		"":                           "reports:       " + filepath.Join("/", "var", "log", "wpatrol", "reports") + ", kept 90 days (default: set reports.max_age to change it)",
+		"reports: {max_age: 365d}\n": ", kept 365 days\n",
+		"reports: {max_age: 0}\n":    "reports:       off (reports.max_age: 0)",
+	} {
+		cfg := filepath.Join(t.TempDir(), "config.yaml")
+		os.WriteFile(cfg, []byte(content), 0o600)
+		if out, err := run(t, "config", "check", "--config", cfg); err != nil || !strings.Contains(out, want) {
+			t.Errorf("config %q: %v\n%s", content, err, out)
+		}
+	}
+}

@@ -190,6 +190,9 @@ type Reports struct {
 	// MaxAge is how long they are kept, such as 90d or 720h (default
 	// DefaultReportsMaxAge); 0 saves none.
 	MaxAge string `yaml:"max_age"`
+	// MaxAgeDefault tells whether MaxAge is the default, not set in the
+	// file (for config check).
+	MaxAgeDefault bool `yaml:"-"`
 }
 
 // DefaultReportsMaxAge is how long reports are kept by default.
@@ -367,6 +370,7 @@ func (c *Config) applyDefaults() {
 	}
 	if strings.TrimSpace(c.Reports.MaxAge) == "" {
 		c.Reports.MaxAge = DefaultReportsMaxAge
+		c.Reports.MaxAgeDefault = true
 	}
 	if len(c.Discovery.Roots) == 0 {
 		c.Discovery.Roots = DefaultRoots()

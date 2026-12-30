@@ -120,6 +120,24 @@ sudo wpatrol self-update --version v0.2.0
 
 Every update verifies the **minisign signature** of `checksums.txt` with the public key built into the binary, then the checksum of the binary. A release not signed with the wpatrol key is refused, even if someone managed to publish it in the right place. The replacement is atomic, and the previous version stays in `/usr/local/bin/wpatrol.prev`.
 
+#### Upgrading from an earlier version
+
+New settings always have a default, so an existing configuration keeps working without changes. What changes, and what you may want to set:
+
+| From | To | What to do |
+|---|---|---|
+| before 0.16.0 | 0.16.0 or later | Run `sudo wpatrol schedule install` once: the scan service can then write to `/var/log/wpatrol`, where reports are saved (and where the suggested events file is). Until then scheduled scans still run, but they cannot save reports and print `report: … read-only file system` in the journal. |
+| before 0.16.0 | 0.16.0 or later | **Reports of the scans are saved and kept for 90 days** (see [Full results of the scans](#full-results-of-the-scans)). To keep them for another period, or not at all, add `reports.max_age` to the configuration (below). |
+
+```yaml
+reports:
+  max_age: 365d    # default 90d; also 30d, 720h…; 0 saves no reports
+```
+
+`wpatrol config check` shows the settings in use, defaults included: the `reports:` line says where reports are kept, for how long, and whether that is the default.
+
+Automatic updates replace only the binary: what is done by `schedule install` has to be run by hand, once per server.
+
 #### Automatic updates
 
 A daily job can install new releases by itself. It is off by default; it is turned on in the configuration.

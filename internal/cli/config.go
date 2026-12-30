@@ -84,6 +84,7 @@ func newConfigCmd() *cobra.Command {
 				evs = []string{"off"}
 			}
 			fmt.Fprintf(w, "  events:        %s\n", strings.Join(evs, ", "))
+			fmt.Fprintf(w, "  reports:       %s\n", reportsLine(cfg))
 			hb := "off"
 			if h := cfg.Heartbeat; h != nil {
 				// Only the host: the URL holds the token.
@@ -127,4 +128,22 @@ func hostOf(raw string) string {
 		return u.Host
 	}
 	return "?"
+}
+
+// reportsLine says where reports are kept and for how long, and whether
+// that is the default: people upgrading may not know the setting exists.
+func reportsLine(cfg *config.Config) string {
+	age := cfg.ReportsMaxAge()
+	if age == 0 {
+		return "off (reports.max_age: 0)"
+	}
+	period := age.String()
+	if age%(24*time.Hour) == 0 {
+		period = fmt.Sprintf("%d days", age/(24*time.Hour))
+	}
+	line := fmt.Sprintf("%s, kept %s", cfg.Reports.Dir, period)
+	if cfg.Reports.MaxAgeDefault {
+		line += " (default: set reports.max_age to change it)"
+	}
+	return line
 }
