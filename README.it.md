@@ -120,6 +120,24 @@ sudo wpatrol self-update --version v0.2.0
 
 Ogni aggiornamento verifica la **firma minisign** di `checksums.txt` con la chiave pubblica incorporata nel binario, poi il checksum del binario. Una release non firmata con la chiave di wpatrol viene rifiutata, anche se qualcuno riuscisse a pubblicarla al posto giusto. La sostituzione è atomica e la versione precedente resta in `/usr/local/bin/wpatrol.prev`.
 
+#### Aggiornare da una versione precedente
+
+Le nuove impostazioni hanno sempre un valore predefinito, quindi una configurazione esistente continua a funzionare senza modifiche. Cosa cambia, e cosa si può voler impostare:
+
+| Da | A | Cosa fare |
+|---|---|---|
+| prima della 0.16.0 | 0.16.0 o successive | Eseguire una volta `sudo wpatrol schedule install`: così il servizio di scansione può scrivere in `/var/log/wpatrol`, dove vengono salvati i report (e dove sta il file di eventi suggerito). Fino ad allora le scansioni pianificate girano comunque, ma non possono salvare i report e scrivono `report: … read-only file system` nel journal. |
+| prima della 0.16.0 | 0.16.0 o successive | **I report delle scansioni vengono salvati e conservati per 90 giorni** (vedi [Risultati completi delle scansioni](#risultati-completi-delle-scansioni)). Per conservarli per un periodo diverso, o per non salvarli, aggiungere `reports.max_age` alla configurazione (sotto). |
+
+```yaml
+reports:
+  max_age: 365d    # predefinito 90d; anche 30d, 720h…; 0 non salva report
+```
+
+`wpatrol config check` mostra le impostazioni in uso, compresi i valori predefiniti: la riga `reports:` dice dove vengono conservati i report, per quanto tempo e se è il valore predefinito.
+
+Gli aggiornamenti automatici sostituiscono solo il binario: quello che fa `schedule install` va eseguito a mano, una volta per server.
+
 #### Aggiornamenti automatici
 
 Un job giornaliero può installare da solo le nuove release. È spento per impostazione predefinita e si attiva nella configurazione.
