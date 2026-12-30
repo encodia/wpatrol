@@ -42,10 +42,10 @@ const (
 )
 
 // Save writes r to dir, readable by its owner only (messages can contain
-// logins and emails of administrators), then removes the oldest reports
-// beyond keep. It returns the path written.
-func Save(dir string, keep int, r Report) (string, error) {
-	if keep <= 0 {
+// logins and emails of administrators), then removes the reports older than
+// maxAge. It returns the path written; with maxAge 0 nothing is saved.
+func Save(dir string, maxAge time.Duration, r Report) (string, error) {
+	if maxAge <= 0 {
 		return "", nil
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -75,7 +75,7 @@ func Save(dir string, keep int, r Report) (string, error) {
 	if err := os.Rename(tmp.Name(), path); err != nil {
 		return "", err
 	}
-	return path, prune(dir, keep)
+	return path, prune(dir, time.Now().Add(-maxAge))
 }
 
 func exists(path string) bool {
@@ -83,18 +83,22 @@ func exists(path string) bool {
 	return err == nil
 }
 
-// prune removes the oldest reports beyond keep.
-func prune(dir string, keep int) error {
+// prune removes the reports written before cutoff (by modification time:
+// when their scan ended).
+func prune(dir string, cutoff time.Time) error {
 	entries, err := List(dir)
 	if err != nil {
 		return err
 	}
 	var errs []error
-	for len(entries) > keep {
-		if err := os.Remove(entries[0].Path); err != nil {
+	for _, e := range entries {
+		info, err := os.Lstat(e.Path)
+		if err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		if err := os.Remove(e.Path); err != nil {
 			errs = append(errs, err)
 		}
-		entries = entries[1:]
 	}
 	return errors.Join(errs...)
 }

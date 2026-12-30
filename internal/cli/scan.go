@@ -135,10 +135,10 @@ func newScanCmd() *cobra.Command {
 			// The full results, at every level, for wpatrol report: what
 			// notifications have no room for.
 			reportCmd := ""
-			if partialScan(cmd) == "" && *cfg.Reports.Keep > 0 {
+			if maxAge := cfg.ReportsMaxAge(); partialScan(cmd) == "" && maxAge > 0 {
 				saved := reports.Report{Server: cfg.ServerName, Version: version.Version, Start: started, End: time.Now(), Report: rep}
 				saved.Timings = nil
-				path, err := reports.Save(cfg.Reports.Dir, *cfg.Reports.Keep, saved)
+				path, err := reports.Save(cfg.Reports.Dir, maxAge, saved)
 				if err != nil {
 					_, errOut := styles(cmd)
 					fmt.Fprintln(cmd.ErrOrStderr(), errOut.paint(ansiRed, "report: "+err.Error()))

@@ -730,7 +730,7 @@ Le opzioni, tutte facoltative:
 | `events.file` | nessuno | File degli eventi in JSON, una riga per evento, per Wazuh e altri SIEM: vedi [Eventi e Wazuh](#eventi-e-wazuh) |
 | `events.syslog` | `false` | Invia gli stessi eventi anche a syslog/journald |
 | `reports.dir` | `/var/log/wpatrol/reports` (`~/.local/state/wpatrol/reports` senza root) | Dove vengono conservati i risultati completi delle scansioni: vedi [Risultati completi delle scansioni](#risultati-completi-delle-scansioni) |
-| `reports.keep` | `30` | Quanti ne vengono conservati; `0` non ne conserva nessuno |
+| `reports.max_age` | `90d` | Per quanto tempo vengono conservati, in giorni (`30d`) o ore (`720h`), al massimo `3650d`; `0` non ne salva nessuno |
 | `http.enabled` | `false` | Attiva i controlli HTTP: vedi [Controlli HTTP](#controlli-http-opzionali) |
 | `http.connect_to` | indirizzo del DNS | Manda le richieste HTTP a questo indirizzo (per esempio `127.0.0.1`, senza porta), mantenendo il nome del sito per TLS e `Host` |
 | `http.probes` | `false` | Aggiunge le prove su XML-RPC e sull'elenco degli utenti, che fail2ban e i plugin firewall scambiano per un attacco |
@@ -829,7 +829,7 @@ Come funziona:
 
 ### Risultati completi delle scansioni
 
-Ogni scansione dell'intero server, pianificata o lanciata a mano, salva i risultati completi in `/var/log/wpatrol/reports/` (`~/.local/state/wpatrol/reports/` senza root): tutti i problemi a ogni livello, i controlli che non sono riusciti a girare, i percorsi non scansionati. Vengono conservate le ultime 30. `wpatrol report` li mostra come farebbe `scan`, senza rifare la scansione:
+Ogni scansione dell'intero server, pianificata o lanciata a mano, salva i risultati completi in `/var/log/wpatrol/reports/` (`~/.local/state/wpatrol/reports/` senza root): tutti i problemi a ogni livello, i controlli che non sono riusciti a girare, i percorsi non scansionati. Vengono conservati per **90 giorni**, salvo diversa configurazione. `wpatrol report` li mostra come farebbe `scan`, senza rifare la scansione:
 
 ```zsh
 sudo wpatrol report                                 # l'ultima scansione
@@ -840,7 +840,15 @@ sudo wpatrol report --json
 ```
 
 - Un file JSON per scansione, con l'ora di inizio nel nome, leggibile solo da root (600, in una cartella con permessi 700): i messaggi possono contenere login ed email degli amministratori.
-- `reports.dir` e `reports.keep` cambiano dove e quanti; con `keep: 0` non ne viene salvato nessuno.
+- `reports.dir` e `reports.max_age` cambiano dove e per quanto tempo:
+
+  ```yaml
+  reports:
+    dir: /var/log/wpatrol/reports   # predefinito
+    max_age: 90d                    # predefinito; 30d, 365d, 720h…; 0 non ne salva nessuno
+  ```
+
+  I report più vecchi di `max_age` vengono cancellati alla fine di ogni scansione. Un report occupa da pochi kB a qualche centinaio di kB, secondo il numero di siti e di problemi: con 35 siti e circa 500 problemi, due scansioni al giorno per 90 giorni occupano qualche decina di MB.
 - Le scansioni parziali (`--root`, `--exclude`, `--max-depth`) non vengono salvate.
 - Se un report non si può scrivere viene mostrato un errore, ma il codice di uscita della scansione non cambia.
 - Con systemd, il servizio di scansione può scrivere in `/var/log/wpatrol` dalla 0.16.0: sui server dove la pianificazione era stata installata prima, eseguire una volta `sudo wpatrol schedule install`. Lo stesso vale per un `reports.dir` o un file di eventi indicati altrove: `schedule install` crea la cartella e permette al servizio di scriverci.

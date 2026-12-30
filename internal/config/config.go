@@ -187,12 +187,42 @@ type Events struct {
 type Reports struct {
 	// Dir is where they are kept (default DefaultReportsDir).
 	Dir string `yaml:"dir"`
-	// Keep is how many are kept (default DefaultReportsKeep); 0 keeps none.
-	Keep *int `yaml:"keep"`
+	// MaxAge is how long they are kept, such as 90d or 720h (default
+	// DefaultReportsMaxAge); 0 saves none.
+	MaxAge string `yaml:"max_age"`
 }
 
-// DefaultReportsKeep is how many reports are kept: a month of daily scans.
-const DefaultReportsKeep = 30
+// DefaultReportsMaxAge is how long reports are kept by default.
+const DefaultReportsMaxAge = "90d"
+
+// maxReportsAge bounds reports.max_age: ten years.
+const maxReportsAge = 3650 * 24 * time.Hour
+
+// ParseAge parses a retention such as 90d, 720h or 0.
+func ParseAge(s string) (time.Duration, error) {
+	s = strings.TrimSpace(s)
+	var d time.Duration
+	var err error
+	if n, ok := strings.CutSuffix(s, "d"); ok {
+		var days int
+		days, err = strconv.Atoi(n)
+		d = time.Duration(days) * 24 * time.Hour
+	} else if s == "0" {
+		d = 0
+	} else {
+		d, err = time.ParseDuration(s)
+	}
+	if err != nil || d < 0 || d > maxReportsAge {
+		return 0, fmt.Errorf("%q is not a duration such as 90d, 720h or 0 (at most 3650d)", s)
+	}
+	return d, nil
+}
+
+// ReportsMaxAge returns the parsed reports.max_age (0: no reports).
+func (c *Config) ReportsMaxAge() time.Duration {
+	d, _ := ParseAge(c.Reports.MaxAge)
+	return d
+}
 
 // DefaultReportsDir is where reports are kept: /var/log/wpatrol/reports as
 // root, the state directory as a user.
@@ -335,9 +365,8 @@ func (c *Config) applyDefaults() {
 	if c.Reports.Dir == "" {
 		c.Reports.Dir = DefaultReportsDir()
 	}
-	if c.Reports.Keep == nil {
-		keep := DefaultReportsKeep
-		c.Reports.Keep = &keep
+	if strings.TrimSpace(c.Reports.MaxAge) == "" {
+		c.Reports.MaxAge = DefaultReportsMaxAge
 	}
 	if len(c.Discovery.Roots) == 0 {
 		c.Discovery.Roots = DefaultRoots()
@@ -424,8 +453,8 @@ func (c *Config) validate() error {
 	if !filepath.IsAbs(c.Reports.Dir) {
 		return fmt.Errorf("reports.dir: %q must be an absolute path", c.Reports.Dir)
 	}
-	if *c.Reports.Keep < 0 {
-		return fmt.Errorf("reports.keep: %d must be 0 (keep none) or more", *c.Reports.Keep)
+	if _, err := ParseAge(c.Reports.MaxAge); err != nil {
+		return fmt.Errorf("reports.max_age: %w", err)
 	}
 	if d := c.Notify.Discord; d != nil {
 		u, err := url.Parse(d.WebhookURL)
@@ -676,10 +705,11 @@ notify:
 #   # Also send the events to syslog/journald (tag wpatrol).
 #   syslog: false
 
-# The full results of the last scans, read with wpatrol report (0: none).
+# The full results of every scan, read with wpatrol report, kept for
+# max_age (such as 90d or 720h; 0 saves none).
 # reports:
 #   dir: ` + DefaultReportsDir() + `
-#   keep: ` + strconv.Itoa(DefaultReportsKeep) + `
+#   max_age: ` + DefaultReportsMaxAge + `
 
 # Automatic updates: the daily update job (installed by wpatrol schedule
 # install) installs new signed releases by itself. The new binary is tried

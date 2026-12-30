@@ -730,7 +730,7 @@ The options, all optional:
 | `events.file` | none | Events file in JSON, one line per event, for Wazuh and other SIEMs: see [Events and Wazuh](#events-and-wazuh) |
 | `events.syslog` | `false` | Also send the events to syslog/journald |
 | `reports.dir` | `/var/log/wpatrol/reports` (`~/.local/state/wpatrol/reports` without root) | Where the full results of the scans are kept: see [Full results of the scans](#full-results-of-the-scans) |
-| `reports.keep` | `30` | How many are kept; `0` keeps none |
+| `reports.max_age` | `90d` | How long they are kept, in days (`30d`) or hours (`720h`), at most `3650d`; `0` saves none |
 | `http.enabled` | `false` | Turns on the HTTP checks: see [Optional HTTP checks](#optional-http-checks) |
 | `http.connect_to` | the DNS address | Send the HTTP requests to this address (for example `127.0.0.1`, without port), keeping the site name for TLS and `Host` |
 | `http.probes` | `false` | Adds the XML-RPC and user enumeration probes, which fail2ban and firewall plugins take for an attack |
@@ -829,7 +829,7 @@ How it works:
 
 ### Full results of the scans
 
-Every scan of the whole server, scheduled or by hand, saves its full results in `/var/log/wpatrol/reports/` (`~/.local/state/wpatrol/reports/` without root): every finding at every level, the checks that could not run, the paths not scanned. The last 30 are kept. `wpatrol report` shows them as `scan` would, without scanning again:
+Every scan of the whole server, scheduled or by hand, saves its full results in `/var/log/wpatrol/reports/` (`~/.local/state/wpatrol/reports/` without root): every finding at every level, the checks that could not run, the paths not scanned. They are kept for **90 days** by default. `wpatrol report` shows them as `scan` would, without scanning again:
 
 ```sh
 sudo wpatrol report                                 # the last scan
@@ -840,7 +840,15 @@ sudo wpatrol report --json
 ```
 
 - One JSON file per scan, named after its start time, readable by root only (600, in a directory at 700): messages can contain logins and emails of administrators.
-- `reports.dir` and `reports.keep` change where and how many; `keep: 0` saves none.
+- `reports.dir` and `reports.max_age` change where and for how long:
+
+  ```yaml
+  reports:
+    dir: /var/log/wpatrol/reports   # default
+    max_age: 90d                    # default; 30d, 365d, 720h…; 0 saves none
+  ```
+
+  Reports older than `max_age` are removed at the end of every scan. A report takes from a few kB to a few hundred kB, depending on the number of sites and findings: with 35 sites and about 500 findings, two scans a day for 90 days take a few tens of MB.
 - Partial scans (`--root`, `--exclude`, `--max-depth`) are not saved.
 - A report that cannot be written is shown as an error, but it does not change the exit code of the scan.
 - With systemd, the scan service can write to `/var/log/wpatrol` from 0.16.0 on: on servers where the schedule was installed earlier, run `sudo wpatrol schedule install` once. The same goes for a `reports.dir` or an events file set elsewhere: `schedule install` creates the directory and lets the service write there.

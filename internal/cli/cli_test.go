@@ -161,14 +161,14 @@ func TestScanSavesReports(t *testing.T) {
 	cfg := filepath.Join(t.TempDir(), "config.yaml")
 	os.WriteFile(cfg, []byte(fmt.Sprintf(`
 state_dir: %s
-reports: {dir: %s, keep: 2}
+reports: {dir: %s, max_age: 30d}
 discovery: {roots: [%s]}
 `, t.TempDir(), dir, t.TempDir())), 0o600)
 
 	if out, err := run(t, "report", "--config", cfg); err == nil || !strings.Contains(err.Error(), "no reports") {
 		t.Fatalf("no scan yet: %v\n%s", err, out)
 	}
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 2; i++ {
 		if out, err := run(t, "scan", "--config", cfg); err != nil {
 			t.Fatalf("scan: %v\n%s", err, out)
 		}
@@ -177,7 +177,7 @@ discovery: {roots: [%s]}
 	run(t, "scan", "--config", cfg, "--root", t.TempDir())
 	entries, _ := os.ReadDir(dir)
 	if len(entries) != 2 {
-		t.Fatalf("expected the last 2 reports, got %d", len(entries))
+		t.Fatalf("expected 2 reports, got %d", len(entries))
 	}
 	if info, _ := entries[0].Info(); info.Mode().Perm() != 0o600 {
 		t.Errorf("report readable by others: %v", info.Mode())

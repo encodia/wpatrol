@@ -31,10 +31,10 @@ func newReportCmd() *cobra.Command {
 		Use:   "report [name]",
 		Short: "Show the full results of the last scan, or of an earlier one",
 		Long: "Every scan of the whole server saves its full results, at every level, in\n" +
-			"the reports directory (reports.dir in the configuration; the last\n" +
-			"reports.keep are kept). report shows the last one, or the one named, as\n" +
-			"scan would, without scanning again: notifications only have room for\n" +
-			"part of it.",
+			"the reports directory (reports.dir in the configuration), where they are\n" +
+			"kept for reports.max_age (90 days by default). report shows the last one,\n" +
+			"or the one named, as scan would, without scanning again: notifications\n" +
+			"only have room for part of it.",
 		Example: "  sudo wpatrol report\n" +
 			"  sudo wpatrol report --list\n" +
 			"  sudo wpatrol report scan-2026-12-29T03-17-42 --level max\n" +

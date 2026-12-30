@@ -304,3 +304,32 @@ func TestLevel(t *testing.T) {
 		}
 	}
 }
+
+func TestReportsSettings(t *testing.T) {
+	asRoot(t)
+	cfg, err := Load(writeConfig(t, "", 0o600))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Reports.Dir != "/var/log/wpatrol/reports" || cfg.Reports.MaxAge != "90d" || cfg.ReportsMaxAge() != 90*24*time.Hour {
+		t.Errorf("defaults: %+v", cfg.Reports)
+	}
+	for in, want := range map[string]time.Duration{"30d": 30 * 24 * time.Hour, "720h": 720 * time.Hour, "0": 0, " 7d ": 7 * 24 * time.Hour} {
+		cfg, err := Load(writeConfig(t, "reports:\n  max_age: \""+in+"\"\n", 0o600))
+		if err != nil || cfg.ReportsMaxAge() != want {
+			t.Errorf("max_age %q: %v, %v", in, cfg.ReportsMaxAge(), err)
+		}
+	}
+	for _, in := range []string{"-1d", "ninety", "3651d", "1y"} {
+		if _, err := Load(writeConfig(t, "reports:\n  max_age: \""+in+"\"\n", 0o600)); err == nil || !strings.Contains(err.Error(), "reports.max_age") {
+			t.Errorf("max_age %q accepted: %v", in, err)
+		}
+	}
+	if _, err := Load(writeConfig(t, "reports:\n  dir: relative/path\n", 0o600)); err == nil {
+		t.Error("a relative reports.dir must be an error")
+	}
+	home := asUser(t)
+	if cfg, _ := Load(""); cfg.Reports.Dir != filepath.Join(home, ".local", "state", "wpatrol", "reports") {
+		t.Errorf("user reports dir: %s", cfg.Reports.Dir)
+	}
+}

@@ -224,7 +224,7 @@ func writableDirs(cmd *cobra.Command, root string) []string {
 	if cfg.Events.File != "" {
 		dirs = append(dirs, filepath.Dir(cfg.Events.File))
 	}
-	if *cfg.Reports.Keep > 0 {
+	if cfg.ReportsMaxAge() > 0 {
 		dirs = append(dirs, cfg.Reports.Dir)
 	}
 	var out []string
