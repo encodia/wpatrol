@@ -386,6 +386,7 @@ sudo wpatrol scan --severity critical
 | `content-malware` | Signatures of known malware in themes, plugins, mu-plugins and the other PHP files of `wp-content` (except `uploads`, which has its own check): WP-VCD, code decoded and run with `eval`, commands taken from the request and run, web shells (WSO, b374k, c99…), function names hidden with hex escapes, `include` of obfuscated paths, allow-list `.htaccess` | critical |
 | | JavaScript injected into the `.js` and `.php` files of themes and plugins: NDSW/NDSJ, addresses hidden as character codes (Balada Injector), `<script` in base64, `eval(atob(…))`, credit card skimmers | critical |
 | | Obfuscated code appended to a script, scripts loaded from an IP address, SEO spam (hidden links to pharmacy and casino sites, "slot gacor" gambling spam, content shown only to Googlebot) | high (critical for cloaking to Googlebot) |
+| | Matches of the YARA rules configured in `malware_rules` (see [External YARA rules](#external-yara-rules)) | the severity or score of the rule, or high |
 | `plugin-integrity` | Files of plugins and themes published on wordpress.org that differ from the official release of the installed version | critical for PHP, high for JavaScript |
 | | PHP files added to plugins and themes of wordpress.org | high |
 | | Premium or custom plugins and themes, and mu-plugins: PHP files changed or added without a new version or a new deploy | high (medium for JavaScript) |
@@ -448,6 +449,47 @@ To repeat the test on a directory of unpacked plugins and themes: `WPATROL_CORPU
 - The directories of security plugins (Wordfence, Sucuri, NinjaFirewall…) are not checked, because they contain malware signatures themselves. The same goes for caches, logs and backup directories.
 - Files up to 2 MB are read entirely; larger ones only at the beginning and at the end, where code is usually injected.
 - **Result cache**: the result of every file is saved in `/var/lib/wpatrol/content-cache/` (one file per site, loaded in memory only while that site is scanned, so memory depends on the largest site and not on the number of sites), and a file is read again only when its size, modification time, *change time* or inode changes. The change time cannot be faked with `touch`, so a modified file is always read again. With the 15 plugins above, the first scan takes about 3 s and the next ones about 0.7 s.
+
+### External YARA rules
+
+wpatrol's signatures are written and tested by hand: precise, but few. Rule sets maintained by others cover many more malware families, mostly in YARA format, and `content-malware` can add them to its own signatures:
+
+```yaml
+malware_rules:
+  paths: [/etc/wpatrol/rules]        # .yar/.yara files, or directories of them
+  disable: [SUSP_*, ObfuscatedPhp]   # names or patterns of rules never reported
+```
+
+- **wpatrol ships no rules and downloads none.** You choose the rule sets, check their licenses (some forbid commercial use, others are GPL) and keep them up to date, for example with a cron job that downloads the new releases. The cache of the results is renewed by itself whenever the rule files change.
+- **The engine is wpatrol's own, in Go**: the binary stays static, without libyara and without `yara` on the server. It implements the part of YARA used by rules for PHP and JavaScript: text strings (`nocase`, `wide`, `ascii`, `fullword`, `private`), hex strings with wildcards, jumps and alternatives, regular expressions, `and`/`or`/`not`, counts (`#a`), offsets (`@a[i]`, `!a[i]`, `at`, `in`), `any`/`all`/`none`/`N of`, `filesize`, `uint16(…)` and similar, arithmetic, references to other rules, `global` and `private` rules, `include`, and `hash.md5`/`sha1`/`sha256` (used by lists of legitimate files).
+- **Rules that need anything else are skipped, not silently ignored**: modules such as `pe` and `math`, `for` loops, the `xor` and `base64` modifiers, regular expressions with backreferences or lookarounds (Go's RE2 does not have them), `\b` in `wide` expressions. Rules with errors are skipped too. These features mostly serve rules for Windows executables and documents. The scan says how many were skipped; `wpatrol config check` lists them with the reason.
+- The rules are looked for in the `.php` and `.js` files that `content-malware` reads, after the built-in signatures. The severity is the one the rule declares in its meta section (`severity = "critical"`), or comes from its `score`, as in the rules of YARA Forge and signature-base: critical from 80, high from 60, medium below. It is **high** for rules with neither. When several rules match a file, the most severe one is reported. The message names the rule, its file and its `description`.
+- A path or a file that cannot be read, a malformed or empty file, or a set without a rule to look for, does not stop the scans: the built-in signatures and the rules of the other files still run, and `content-malware` is reported as not fully checked on every site, with the reason.
+- Files larger than 2 MB are read only at the beginning and at the end (see above): `filesize` and the offsets are those of the real file, but a condition on the part not read, such as a hash of the whole file, is false.
+- **wpatrol trusts the rule files as little as it can**, because others write them:
+  - Directories and `include` only lead to `.yar` and `.yara` files under `paths`, also through symbolic links.
+  - When wpatrol runs as root, everything on the way to a rule file (the directories from `/` down, the links, the file) must belong to root and not be writable by others; otherwise the file is refused. So rules cannot be in the home of a user, and a job that updates them must run as root.
+  - Rules far larger than any real one are skipped, or the whole file is when it cannot be read any further. Reading the rules may take one minute at most. On a file that takes the rules more than 10 seconds, only the built-in signatures are used. The rules have 15 minutes for each site and one hour for the whole scan: on a server with very many files the first scans may not be enough. The files left out are reported in the error of `content-malware`, and the next scan goes on from there.
+
+**False positives.** Generic rules ("suspicious" code, obfuscation) flag many legitimate plugins. Try a rule set on a directory of popular plugins and themes before using it: every match fails the test.
+
+```sh
+WPATROL_CORPUS=/path/to/plugins WPATROL_RULES=/etc/wpatrol/rules go test ./internal/checks -run Corpus -v
+```
+
+On WordPress 7.2 with 11 popular plugins (WooCommerce, Elementor, Yoast SEO, Jetpack, Contact Form 7, Akismet, WPForms, UpdraftPlus, All in One SEO, LiteSpeed Cache, Classic Editor: 21,856 `.php` and `.js` files), in January 2027. Time and peak memory are those of the first complete scan, on 2 cores of an Apple M4:
+
+| Rule set | Rules loaded | Skipped | Files flagged | First scan | Memory |
+|---|---|---|---|---|---|
+| none | | | 0 | 3 s | 34 MB |
+| [YARA Forge](https://github.com/YARAHQ/yara-forge) core | 4,797 | 290 | 0 | 17 s | 114 MB |
+| [signature-base](https://github.com/Neo23x0/signature-base) `thor-webshells.yar` | 624 | 0 | 0 | 4 s | 41 MB |
+| signature-base `gen_webshells.yar` | 40 | 19 | 0 | 5 s | 39 MB |
+| [php-malware-finder](https://github.com/jvoisin/php-malware-finder) `php.yar` | 10 | 0 | 279 | 38 s | 41 MB |
+
+The rules of php-malware-finder are generic by design (`NonPrintableChars` alone flags 128 files, `ObfuscatedPhp` 105): with wpatrol they are a source of false positives at every scan.
+
+Later scans only read the files that changed, as for the built-in signatures. But **every change of the rule files discards the results of every site**, and the next scan reads all their files again: on a server with many sites, where the scheduled scan is limited to half a CPU, update the rules every week rather than every day.
 
 ### Integrity of plugins and themes
 
@@ -752,6 +794,8 @@ The options, all optional:
 | `http.enabled` | `false` | Turns on the HTTP checks: see [Optional HTTP checks](#optional-http-checks) |
 | `http.connect_to` | the DNS address | Send the HTTP requests to this address (for example `127.0.0.1`, without port), keeping the site name for TLS and `Host` |
 | `http.probes` | `false` | Adds the XML-RPC and user enumeration probes, which fail2ban and firewall plugins take for an attack |
+| `malware_rules.paths` | none | YARA rule files or directories added to the malware signatures: see [External YARA rules](#external-yara-rules) |
+| `malware_rules.disable` | none | Names or patterns (`SUSP_*`) of rules never reported |
 | `update.auto` | `off` | Releases installed by the daily update job: `off`, `patch`, `minor`, `all` (see [Automatic updates](#automatic-updates)) |
 | `update.delay` | `2d` | How long a release must have been published before it is installed automatically |
 
@@ -1031,6 +1075,7 @@ cmd/wpatrol/         entry point of the program (main)
 internal/cli/        commands and options of the command line
 internal/discovery/  search for installations and layout detection
 internal/checks/     security checks run on every site (signatures.go: malware signatures)
+internal/yara/       YARA rules in pure Go: reading, matching
 internal/wpdb/       database credentials from the configuration, read-only connection
 internal/admins/     administrators of a site, comparison with the approved reference
 internal/dbscan/     code injected into the database, site addresses, active plugins, cron

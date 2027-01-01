@@ -9,6 +9,7 @@ import (
 
 	"github.com/encodia/wpatrol/internal/discovery"
 	"github.com/encodia/wpatrol/internal/findings"
+	"github.com/encodia/wpatrol/internal/yara"
 )
 
 // legitScript is the start of an ordinary minified script.
@@ -98,6 +99,16 @@ func TestCorpus(t *testing.T) {
 	if dir == "" {
 		t.Skip("WPATROL_CORPUS not set")
 	}
+	// WPATROL_RULES adds YARA rules (files or directories, separated by
+	// commas): a rule set must give no matches either.
+	var rules *yara.Rules
+	if r := os.Getenv("WPATROL_RULES"); r != "" {
+		var err error
+		if rules, err = yara.Load(strings.Split(r, ","), nil); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%d rules from %d files, %d skipped", rules.Len(), rules.Files, len(rules.Skipped))
+	}
 	files := 0
 	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || !d.Type().IsRegular() {
@@ -120,6 +131,13 @@ func TestCorpus(t *testing.T) {
 		}
 		if got != "" {
 			t.Errorf("%s: %s", path, got)
+		}
+		if rules != nil {
+			if i, err := rules.Match(t.Context(), ruleFile(data, info.Size())); err != nil {
+				t.Errorf("%s: %v", path, err)
+			} else if i >= 0 {
+				t.Errorf("%s: %s", path, ruleMessage(rules.Rule(i)))
+			}
 		}
 		return nil
 	})
