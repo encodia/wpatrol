@@ -63,6 +63,7 @@ func TestCoreCacheSeesFilesChangedBetweenScans(t *testing.T) {
 	load := filepath.Join(dir, "wp-includes", "load.php")
 	rewriteKeepingTimes(t, load, "<?php eval(1)")
 	fs, err := NewCoreIntegrity(env).Run(context.Background(), site)
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,6 +73,7 @@ func TestCoreCacheSeesFilesChangedBetweenScans(t *testing.T) {
 	// Deleted files are reported, not taken from the cache.
 	os.Remove(load)
 	fs, _ = NewCoreIntegrity(env).Run(context.Background(), site)
+	identified(t, fs)
 	if len(fs) != 1 || !strings.Contains(fs[0].Message, "missing") {
 		t.Errorf("expected the missing file, got:\n%s", messages(fs))
 	}
@@ -97,6 +99,7 @@ func TestUploadsCacheSeesFilesChangedBetweenScans(t *testing.T) {
 	}
 	rewriteKeepingTimes(t, photo, "<?php system($_GET['c']); ?>")
 	fs, err := NewUploadsPHP(env).Run(context.Background(), site)
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,6 +132,7 @@ func TestUploadsSkipsFilesUnchangedSinceTheLastCheck(t *testing.T) {
 	// clean.jpg was "checked" clean and has not changed: not read again.
 	// known.ico was flagged: still reported, without reading it.
 	fs, err := NewUploadsPHP(env).Run(context.Background(), site)
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}

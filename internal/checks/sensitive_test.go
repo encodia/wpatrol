@@ -88,6 +88,7 @@ func TestSensitiveFilesClassic(t *testing.T) {
 
 	site := discovery.Site{ProjectRoot: root, WebRoot: root, CoreDir: root, ContentDir: content}
 	fs, err := SensitiveFiles{}.Run(context.Background(), site)
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,6 +134,7 @@ func TestSensitiveFilesComposerAndDeployer(t *testing.T) {
 	write(t, filepath.Join(proj, "vendor", "a", "b.zip"), "PK")
 	site := discovery.Site{ProjectRoot: proj, WebRoot: web, CoreDir: filepath.Join(web, "wp"), ContentDir: filepath.Join(web, "app"), Layout: discovery.LayoutBedrock}
 	fs, err := SensitiveFiles{}.Run(context.Background(), site)
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,6 +154,7 @@ func TestSensitiveFilesComposerAndDeployer(t *testing.T) {
 	}
 	site = discovery.Site{ProjectRoot: rel, WebRoot: rel, CoreDir: rel, ContentDir: filepath.Join(rel, "wp-content")}
 	fs, err = SensitiveFiles{}.Run(context.Background(), site)
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}

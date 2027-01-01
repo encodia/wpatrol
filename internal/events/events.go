@@ -4,8 +4,6 @@
 package events
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +28,8 @@ type Event struct {
 	// "unchecked.new" or "unchecked.resolved".
 	Event string `json:"event"`
 
+	// ID identifies the problem: the same in all its events and in reports.
+	ID       string `json:"id,omitempty"`
 	Severity string `json:"severity,omitempty"`
 	Category string `json:"category,omitempty"`
 	Check    string `json:"check,omitempty"`
@@ -119,15 +119,6 @@ func writeAtomic(path string, data []byte) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-func fingerprint(parts ...string) string {
-	h := sha256.New()
-	for _, p := range parts {
-		h.Write([]byte(p))
-		h.Write([]byte{0})
-	}
-	return hex.EncodeToString(h.Sum(nil))[:24]
-}
-
 // Run describes a scan.
 type Run struct {
 	Server, Version string
@@ -156,28 +147,39 @@ func Build(st *State, rep checks.Report, run Run) []Event {
 	out := []Event{scan}
 
 	seen := map[string]bool{}
-	add := func(id string, p Problem) {
-		seen[id] = true
-		if _, ok := st.Problems[id]; ok {
-			return
-		}
-		p.FirstSeen = now
-		st.Problems[id] = p
-		out = append(out, p.event(base, true))
-	}
-	// Identities use sites and paths as they stay across deployments (see
-	// findings.Stable); events keep the real paths.
 	for _, f := range rep.Findings {
-		site, path := findings.Stable(f.Site, f.Path)
-		add(fingerprint("finding", f.Check, site, path, f.Message), Problem{
-			Severity: f.Severity.String(), Category: string(f.Category), Check: f.Check, Site: f.Site, SiteName: names[f.Site], Path: f.Path, Message: f.Message})
+		id := f.Identity()
+		seen[id] = true
+		p := Problem{Severity: f.Severity.String(), Category: string(f.Category), Check: f.Check,
+			Site: f.Site, SiteName: names[f.Site], Path: f.Path, Message: f.Message, FirstSeen: now}
+		old, known := findings.Known(st.Problems, f)
+		worse := false
+		if known {
+			p.FirstSeen = old.FirstSeen
+			// As for notifications, only the highest severity counts.
+			if before, err := findings.ParseSeverity(old.Severity); err == nil {
+				if worse = f.Severity > before; !worse {
+					p.Severity = old.Severity
+				}
+			}
+		}
+		st.Problems[id] = p
+		if !known || worse {
+			out = append(out, p.event(base, id, true))
+		}
 	}
 	failed := map[[2]string]bool{}
 	for _, e := range rep.Errors {
 		site, _ := findings.Stable(e.Site, "")
 		failed[[2]string{e.Check, site}] = true
-		add(fingerprint("error", e.Check, site, e.Message), Problem{
-			Error: true, Check: e.Check, Site: e.Site, SiteName: names[e.Site], Message: e.Message})
+		id := e.Identity()
+		seen[id] = true
+		if _, ok := st.Problems[id]; ok {
+			continue
+		}
+		p := Problem{Error: true, Check: e.Check, Site: e.Site, SiteName: names[e.Site], Message: e.Message, FirstSeen: now}
+		st.Problems[id] = p
+		out = append(out, p.event(base, id, true))
 	}
 
 	ids := make([]string, 0, len(st.Problems))
@@ -192,12 +194,12 @@ func Build(st *State, rep checks.Report, run Run) []Event {
 			continue
 		}
 		delete(st.Problems, id)
-		out = append(out, p.event(base, false))
+		out = append(out, p.event(base, id, false))
 	}
 	return out
 }
 
-func (p Problem) event(base Event, isNew bool) Event {
+func (p Problem) event(base Event, id string, isNew bool) Event {
 	e := base
 	kind := "finding"
 	if p.Error {
@@ -207,6 +209,7 @@ func (p Problem) event(base Event, isNew bool) Event {
 	if isNew {
 		e.Event = kind + ".new"
 	}
+	e.ID = id
 	first := p.FirstSeen
 	e.Severity, e.Category, e.Check, e.Site, e.SiteName, e.Path, e.Message, e.FirstSeen = p.Severity, p.Category, p.Check, p.Site, p.SiteName, p.Path, p.Message, &first
 	return e

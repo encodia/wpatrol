@@ -111,6 +111,8 @@ type htaccessVerdict struct {
 	threats string
 	// enablesPHP: a directive hands files to PHP, whatever their extension.
 	enablesPHP bool
+	// key tells these threats from others: the directives, in any order.
+	key string
 	// err is why the file was not read, or not entirely.
 	err error
 }
@@ -170,7 +172,7 @@ func (r *htaccessReviewer) verdict(path string) htaccessVerdict {
 	}
 	data, err := readHtaccess(f, info.Size())
 	v := htaccessVerdict{allowList: malwareAllowList(data) != nil, err: err}
-	v.threats, v.severity, v.enablesPHP = r.threats(data)
+	v.threats, v.key, v.severity, v.enablesPHP = r.threats(data)
 	if v.allowList {
 		v.severity = findings.Critical
 	}
@@ -192,9 +194,9 @@ func (r *htaccessReviewer) gap() string {
 }
 
 // threats describes the dangerous directives of a file, leaving out the
-// redirects to the site itself ("" = none). enablesPHP: see htaccessVerdict.
-func (r *htaccessReviewer) threats(data []byte) (message string, sev findings.Severity, enablesPHP bool) {
-	var msgs []string
+// redirects to the site itself ("" = none). key, enablesPHP: see htaccessVerdict.
+func (r *htaccessReviewer) threats(data []byte) (message, key string, sev findings.Severity, enablesPHP bool) {
+	var msgs, keys []string
 	sev = findings.Info
 	seen := map[string]bool{}
 	list, enablesPHP := htaccessThreats(data)
@@ -219,18 +221,21 @@ func (r *htaccessReviewer) threats(data []byte) (message string, sev findings.Se
 		}
 		sev = max(sev, s)
 		msgs = append(msgs, msg)
+		keys = append(keys, t.message)
 	}
 	if len(msgs) == 0 {
-		return "", findings.Info, enablesPHP
+		return "", "", findings.Info, enablesPHP
 	}
+	sort.Strings(keys)
+	key = findings.Fingerprint(keys...)
 	if more := len(msgs) - maxHtaccessThreats; more > 0 {
 		msgs = append(msgs[:maxHtaccessThreats], fmt.Sprintf("%d more dangerous directives", more))
 	}
 	message = truncate(strings.Join(msgs, "; "), maxHtaccessMessage) + ". nginx ignores .htaccess files, but this one is "
 	if sev == findings.High {
-		return message + "a sign of compromise all the same", sev, enablesPHP
+		return message + "a sign of compromise all the same", key, sev, enablesPHP
 	}
-	return message + "worth checking all the same", sev, enablesPHP
+	return message + "worth checking all the same", key, sev, enablesPHP
 }
 
 // htaccessHit is a file with something to report.
@@ -250,6 +255,10 @@ func reportHtaccess(hits []htaccessHit, base findings.Finding, one, many string)
 	for _, h := range hits {
 		f := base
 		f.Path, f.Severity, f.Message = h.path, h.verdict.severity, h.message
+		f.Key = "htaccess " + h.verdict.key
+		if h.verdict.enablesPHP {
+			f.Key += " enables php"
+		}
 		if !h.verdict.allowList {
 			out = append(out, f)
 			continue
@@ -269,6 +278,7 @@ func reportHtaccess(hits []htaccessHit, base findings.Finding, one, many string)
 		return out
 	}
 	lists[0].Message = one + extra
+	lists[0].Key = "htaccess allow-list"
 	if len(lists) > 1 {
 		lists[0].Message = fmt.Sprintf(many, len(lists)) + extra
 	}

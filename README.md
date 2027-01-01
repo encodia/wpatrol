@@ -886,7 +886,7 @@ Minimal IAM policy:
 SES can also be used over SMTP, with the `email` channel: host `email-smtp.<region>.amazonaws.com`, port 587 and the SMTP credentials generated in the SES console.
 
 How it works:
-- **Every problem is notified once.** wpatrol remembers what it sent in `/var/lib/wpatrol/state.json`, and later runs send only what is new, plus the number of problems resolved in the meantime.
+- **Every problem is notified once.** wpatrol remembers what it sent in `/var/lib/wpatrol/state.json`, and later runs send only what is new, plus the number of problems resolved in the meantime. A problem stays the same when only the details change: one more known vulnerability in the same plugin, a dump that grew. It is notified again when it becomes **more severe** than ever before.
 - **Nothing is lost if sending fails.** The state is saved only when every channel got the message, so the next run notifies the problems again.
 - **Level and threshold.** The problems shown at the chosen [level](#levels) are notified. `notify.min_severity` (default `info`, no further filter) can exclude the less serious among them too. With `notify.report_unchecked` (on by default), checks that could not run are notified as well.
 - **No false "resolved".** If a check fails on a site, for example because of a network error, the problems already notified for that check are not considered resolved.
@@ -932,11 +932,11 @@ events:
 At every scan wpatrol appends one JSON object per line to the file:
 
 - `scan`: the summary of the scan (sites, problems by severity, checks that could not run, duration). If it stops arriving, wpatrol is not running;
-- `finding.new` and `finding.resolved`: a problem that appears or goes away, with severity, category, check, site, path and message;
+- `finding.new` and `finding.resolved`: a problem that appears or goes away, with severity, category, check, site, path and message. `id` is the same in every event of a problem, and in the JSON output and the reports. A problem that becomes more severe is a `finding.new` again, with the same `id` and the original `first_seen`;
 - `unchecked.new` and `unchecked.resolved`: a check that could not run on a site, or that works again.
 
 ```json
-{"timestamp":"2026-11-12T03:17:42+01:00","app":"wpatrol","server":"web-01","version":"0.9.0","event":"finding.new","severity":"critical","category":"compromise","check":"uploads-php","site":"/home/acme/webapps/shop","site_name":"shop","path":"/home/acme/webapps/shop/wp-content/uploads/2026/11/x.php","message":"PHP file in uploads","first_seen":"2026-11-12T03:17:42+01:00"}
+{"timestamp":"2026-11-12T03:17:42+01:00","app":"wpatrol","server":"web-01","version":"0.9.0","event":"finding.new","id":"3f1c9a5be07d42c68b1e90af","severity":"critical","category":"compromise","check":"uploads-php","site":"/home/acme/webapps/shop","site_name":"shop","path":"/home/acme/webapps/shop/wp-content/uploads/2026/11/x.php","message":"PHP file in uploads","first_seen":"2026-11-12T03:17:42+01:00"}
 ```
 
 - **Every severity**, not only the notified ones: filter in the SIEM. Problems already known are not repeated, as for notifications, but independently of them: the state is in `events-state.json` in the state directory. A problem of a check that could not run is not considered resolved.

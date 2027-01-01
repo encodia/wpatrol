@@ -67,6 +67,7 @@ func TestContentMalwareRules(t *testing.T) {
 
 	env := &Env{MalwareRules: loadTestRules(t, testRules, "SUSP_*")}
 	fs, err := NewContentMalware(env).Run(t.Context(), discovery.Site{WebRoot: "/srv/site", ContentDir: content})
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,6 +104,7 @@ func TestContentMalwareRulesCache(t *testing.T) {
 		t.Helper()
 		reads = 0
 		fs, err := NewContentMalware(&Env{StateDir: state, MalwareRules: rules}).Run(t.Context(), site)
+		identified(t, fs)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -132,6 +134,7 @@ func TestContentMalwareRulesNotLoaded(t *testing.T) {
 	write(t, filepath.Join(content, "plugins/a/x.php"), "<?php @eval(base64_decode('x'));")
 	env := &Env{MalwareRulesErr: errors.New("/etc/wpatrol/rules: no such file or directory")}
 	fs, err := NewContentMalware(env).Run(t.Context(), discovery.Site{WebRoot: "/srv/site", ContentDir: content})
+	identified(t, fs)
 	if len(fs) != 1 {
 		t.Errorf("built-in signatures must still run:\n%s", messages(fs))
 	}
@@ -187,6 +190,7 @@ func TestContentMalwareRulesFailure(t *testing.T) {
 	env := &Env{StateDir: t.TempDir(), MalwareRules: loadTestRules(t, testRules)}
 	site := discovery.Site{WebRoot: "/srv/site", ContentDir: content}
 	fs, err := NewContentMalware(env).Run(t.Context(), site)
+	identified(t, fs)
 	if len(fs) != 2 {
 		t.Errorf("the other files must still be checked:\n%s", messages(fs))
 	}
@@ -250,6 +254,7 @@ func TestMostSevereRuleWins(t *testing.T) {
 		rule generic { meta: score = 50 strings: $a = "common" condition: $a }
 		rule shell { meta: score = 95 strings: $a = "evil" condition: $a }`)}
 	fs, err := NewContentMalware(env).Run(t.Context(), discovery.Site{WebRoot: "/srv/site", ContentDir: content})
+	identified(t, fs)
 	if err != nil || len(fs) != 1 || fs[0].Severity != findings.Critical || !strings.Contains(fs[0].Message, "shell") {
 		t.Errorf("%v\n%s", err, messages(fs))
 	}
@@ -300,6 +305,7 @@ func TestContentMalwareSomeRulesNotLoaded(t *testing.T) {
 	write(t, filepath.Join(content, "plugins/a/x.php"), "<?php // wso_test_marker")
 	env := &Env{MalwareRules: loadTestRules(t, testRules), MalwareRulesErr: errors.New("b.yar: the file is empty")}
 	fs, err := NewContentMalware(env).Run(t.Context(), discovery.Site{WebRoot: "/srv/site", ContentDir: content})
+	identified(t, fs)
 	if len(fs) != 1 || err == nil || !strings.Contains(err.Error(), "some malware rules not loaded: b.yar") {
 		t.Errorf("%v\n%s", err, messages(fs))
 	}

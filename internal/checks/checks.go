@@ -195,6 +195,7 @@ func RunWith(ctx context.Context, res discovery.Result, checks []Check, skips *S
 		}
 	}
 	Categorize(rep.Findings)
+	findings.Identify(rep.Findings)
 	findings.Sort(rep.Findings)
 	return rep
 }

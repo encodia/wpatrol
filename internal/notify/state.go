@@ -1,8 +1,6 @@
 package notify
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -29,6 +27,9 @@ type Entry struct {
 	Check string    `json:"check"`
 	Site  string    `json:"site"`
 	First time.Time `json:"first_notified"`
+	// Severity is the highest notified (absent in the states of earlier
+	// versions and for checks that could not run).
+	Severity string `json:"severity,omitempty"`
 }
 
 // LoadState reads the state file; a missing file is an empty state.
@@ -101,19 +102,28 @@ func (c Changes) Empty() bool {
 func (s *State) Diff(current []findings.Finding, errs, failed []findings.CheckError, now time.Time) Changes {
 	var ch Changes
 	seen := map[string]bool{}
-	// Sites and paths as they stay across deployments (see findings.Stable).
 	for _, f := range current {
-		site, path := findings.Stable(f.Site, f.Path)
-		id := fingerprint("finding", f.Check, site, path, f.Message)
+		site, _ := findings.Stable(f.Site, "")
+		id := f.Identity()
 		seen[id] = true
-		if _, ok := s.Notified[id]; !ok {
-			ch.New = append(ch.New, f)
-			s.Notified[id] = Entry{Check: f.Check, Site: site, First: now}
+		entry, known := findings.Known(s.Notified, f)
+		if !known {
+			entry = Entry{Check: f.Check, Site: site, First: now}
 		}
+		// A problem that got worse is notified again. Only the highest
+		// severity counts: one that goes up and down is not news each time.
+		before, err := findings.ParseSeverity(entry.Severity)
+		if !known || (err == nil && f.Severity > before) {
+			ch.New = append(ch.New, f)
+		}
+		if err != nil || f.Severity > before {
+			entry.Severity = f.Severity.String()
+		}
+		s.Notified[id] = entry
 	}
 	for _, e := range errs {
 		site, _ := findings.Stable(e.Site, "")
-		id := fingerprint("error", e.Check, site, e.Message)
+		id := e.Identity()
 		seen[id] = true
 		if _, ok := s.Notified[id]; !ok {
 			ch.NewErrors = append(ch.NewErrors, e)
@@ -134,13 +144,4 @@ func (s *State) Diff(current []findings.Finding, errs, failed []findings.CheckEr
 		ch.Resolved++
 	}
 	return ch
-}
-
-func fingerprint(parts ...string) string {
-	h := sha256.New()
-	for _, p := range parts {
-		h.Write([]byte(p))
-		h.Write([]byte{0})
-	}
-	return hex.EncodeToString(h.Sum(nil))[:24]
 }

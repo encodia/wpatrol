@@ -25,6 +25,7 @@ func runHardening(t *testing.T, sites []discovery.Site, site discovery.Site) str
 	c := &Hardening{}
 	c.UseSites(sites)
 	fs, err := c.Run(context.Background(), site)
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}

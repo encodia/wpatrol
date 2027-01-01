@@ -204,3 +204,35 @@ func TestBuildAcrossDeployments(t *testing.T) {
 		t.Errorf("after a deployment: %s", got)
 	}
 }
+
+func TestBuildFollowsTheProblem(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)
+	f := findings.Finding{Severity: findings.High, Check: "vulnerabilities", Site: "/srv/a", Key: "plugin shop", Message: "20 known"}
+	// The state of an earlier version.
+	st := &State{Problems: map[string]Problem{f.MessageIdentity(): {Severity: "high", Check: f.Check, Site: f.Site, Message: f.Message, FirstSeen: t0}}}
+	build := func(fs ...findings.Finding) []Event {
+		return Build(st, report(fs, nil), Run{End: t0.Add(time.Hour)})
+	}
+	if got := kinds(build(f)); got != "scan" {
+		t.Errorf("after the update: %s", got)
+	}
+	f.Message = "21 known"
+	if got := kinds(build(f)); got != "scan" {
+		t.Errorf("one more vulnerability: %s", got)
+	}
+	f.Severity = findings.Critical
+	evs := build(f)
+	if got := kinds(evs); got != "scan; finding.new 21 known" {
+		t.Fatalf("worse: %s", got)
+	}
+	if e := evs[1]; e.Severity != "critical" || !e.FirstSeen.Equal(t0) || e.ID != f.Identity() {
+		t.Errorf("event: %+v", e)
+	}
+	evs = build()
+	if got := kinds(evs); got != "scan; finding.resolved 21 known" {
+		t.Fatalf("resolved: %s", got)
+	}
+	if evs[1].ID != f.Identity() {
+		t.Errorf("the ID changed: %+v", evs[1])
+	}
+}

@@ -497,3 +497,62 @@ func TestTruncatedMessagesPointToTheReport(t *testing.T) {
 		t.Errorf("telegram does not point to the report:\n%s", strings.Join(tg, "\n"))
 	}
 }
+
+// Counts and sizes in a message change, the problem is the same; one that
+// gets worse is notified again.
+func TestStateDiffFollowsTheProblem(t *testing.T) {
+	st := &State{Notified: map[string]Entry{}}
+	now := time.Now()
+	f := finding(findings.High, "/s1", "/s1/wp-content/plugins/shop")
+	f.Key, f.Message = "plugin shop", "20 known vulnerabilities"
+	diff := func(what string, notified int) {
+		t.Helper()
+		if ch := st.Diff([]findings.Finding{f}, nil, nil, now); len(ch.New) != notified || ch.Resolved != 0 {
+			t.Errorf("%s: %+v", what, ch)
+		}
+	}
+	diff("new", 1)
+	f.Message = "21 known vulnerabilities"
+	diff("one more vulnerability", 0)
+	f.Severity = findings.Critical
+	diff("worse", 1)
+	diff("as bad as before", 0)
+	f.Severity = findings.High
+	diff("better", 0)
+	f.Severity = findings.Critical
+	diff("as bad as it has already been", 0)
+	if len(st.Notified) != 1 {
+		t.Errorf("state: %+v", st.Notified)
+	}
+}
+
+// The state of an earlier version, which identified problems by message.
+func TestStateDiffFromEarlierVersion(t *testing.T) {
+	first := time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)
+	a, b := finding(findings.High, "/s1", "/s1/a.php"), finding(findings.High, "/s2", "/s2/b.php")
+	a.Key, b.Key = "modified", "modified"
+	st := &State{Notified: map[string]Entry{
+		a.MessageIdentity(): {Check: a.Check, Site: a.Site, First: first},
+		b.MessageIdentity(): {Check: b.Check, Site: b.Site, First: first},
+	}}
+	// The check fails on /s2: its problem is converted when it is found again.
+	failed := []findings.CheckError{{Check: b.Check, Site: "/s2"}}
+	if ch := st.Diff([]findings.Finding{a}, nil, failed, time.Now()); !ch.Empty() {
+		t.Errorf("first scan: %+v", ch)
+	}
+	if ch := st.Diff([]findings.Finding{a, b}, nil, nil, time.Now()); !ch.Empty() {
+		t.Errorf("second scan: %+v", ch)
+	}
+	for _, f := range []findings.Finding{a, b} {
+		if e := st.Notified[f.Identity()]; !e.First.Equal(first) || e.Severity != "high" {
+			t.Errorf("entry: %+v", e)
+		}
+	}
+	if len(st.Notified) != 2 {
+		t.Errorf("state: %+v", st.Notified)
+	}
+	a.Severity = findings.Critical
+	if ch := st.Diff([]findings.Finding{a, b}, nil, nil, time.Now()); len(ch.New) != 1 {
+		t.Errorf("worse after the update: %+v", ch)
+	}
+}

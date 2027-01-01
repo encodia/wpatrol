@@ -38,6 +38,7 @@ func TestPermissions(t *testing.T) {
 	c.UseSites([]discovery.Site{open, closed, other})
 	run := func(s discovery.Site) string {
 		fs, err := c.Run(context.Background(), s)
+		identified(t, fs)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -69,6 +70,7 @@ func TestPermissions(t *testing.T) {
 	single := &Permissions{}
 	single.UseSites([]discovery.Site{open})
 	fs, _ := single.Run(context.Background(), open)
+	identified(t, fs)
 	if len(fs) == 0 || fs[0].Severity != findings.Medium || !strings.Contains(fs[0].Message, "wp-config.php") {
 		t.Errorf("single user: %+v", fs)
 	}

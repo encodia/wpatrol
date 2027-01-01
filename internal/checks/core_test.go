@@ -95,6 +95,7 @@ func TestCoreIntegrityClean(t *testing.T) {
 	os.Remove(filepath.Join(dir, "readme.html")) // removing root files is common hardening
 
 	fs, err := NewCoreIntegrity(env).Run(context.Background(), classicSite(dir))
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,6 +117,7 @@ func TestCoreIntegrityCompromised(t *testing.T) {
 	os.Remove(filepath.Join(dir, "wp-admin", "index.php"))
 
 	fs, err := NewCoreIntegrity(env).Run(context.Background(), classicSite(dir))
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,6 +149,7 @@ func TestCoreRootIsStricterInDedicatedCoreDir(t *testing.T) {
 
 	site := discovery.Site{CoreDir: core, WebRoot: web, Version: "6.8.3"}
 	fs, err := NewCoreIntegrity(env).Run(context.Background(), site)
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,6 +170,7 @@ func TestCoreLocaleFallbackAndCache(t *testing.T) {
 		site := classicSite(dir)
 		site.Locale = "xx_XX"
 		fs, err := check.Run(context.Background(), site)
+		identified(t, fs)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -208,6 +212,7 @@ func TestCoreManyModifiedFilesAreSummarised(t *testing.T) {
 	env.WordPressAPI = srv.URL
 
 	fs, err := NewCoreIntegrity(env).Run(context.Background(), classicSite(dir))
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,6 +229,7 @@ func TestCoreConfigFiles(t *testing.T) {
 	write(t, filepath.Join(dir, "wp-includes", ".user.ini"), "auto_prepend_file=/tmp/x\n")
 
 	fs, err := NewCoreIntegrity(env).Run(context.Background(), classicSite(dir))
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,6 +283,7 @@ func TestCoreTruncatedNames(t *testing.T) {
 	site := classicSite(dir)
 	site.Version = "7.1.4"
 	fs, err := NewCoreIntegrity(env).Run(context.Background(), site)
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,6 +309,7 @@ func TestCoreTruncatedNames(t *testing.T) {
 	write(t, filepath.Join(dir, "wp-includes", "load.php"), "<?php // load")
 	write(t, filepath.Join(dir, "wp-includes", "gone.php"), "<?php // gone")
 	fs, err = NewCoreIntegrity(env).Run(context.Background(), classicSite(dir))
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,6 +331,7 @@ if (file_exists(__DIR__.'/wp-content/plugins/wordfence/waf/bootstrap.php')) {
 }
 `)
 	fs, err := NewCoreIntegrity(env).Run(context.Background(), classicSite(dir))
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,6 +342,7 @@ if (file_exists(__DIR__.'/wp-content/plugins/wordfence/waf/bootstrap.php')) {
 	// Same name, malicious content.
 	write(t, filepath.Join(dir, "wordfence-waf.php"), "<?php // wordfence/waf/bootstrap.php\neval($_POST['x']);")
 	fs, _ = NewCoreIntegrity(env).Run(context.Background(), classicSite(dir))
+	identified(t, fs)
 	if len(fs) != 1 {
 		t.Errorf("a fake wordfence-waf.php must be reported:\n%s", messages(fs))
 	}
@@ -348,6 +358,7 @@ func TestCoreGroupedExtras(t *testing.T) {
 		write(t, filepath.Join(dir, filepath.FromSlash(d), ".listing"), "drwxr-xr-x ...")
 	}
 	fs, err := NewCoreIntegrity(env).Run(context.Background(), classicSite(dir))
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,6 +373,7 @@ func TestCoreGroupedExtras(t *testing.T) {
 		write(t, filepath.Join(dir, filepath.FromSlash(d), ".htaccess"), "<FilesMatch \".*\">Deny from all</FilesMatch>")
 	}
 	fs, _ = NewCoreIntegrity(env).Run(context.Background(), classicSite(dir))
+	identified(t, fs)
 	if len(fs) != 1 || fs[0].Severity != findings.High || !strings.Contains(fs[0].Message, "6 core directories") {
 		t.Errorf("unexpected findings:\n%s", messages(fs))
 	}
@@ -377,6 +389,7 @@ func TestCoreSampleConfigAndDeployTools(t *testing.T) {
 	write(t, filepath.Join(dir, "cachetool.phar"), "#!/usr/bin/env php\n<?php Phar::mapPhar(); __HALT_COMPILER();")
 
 	fs, err := NewCoreIntegrity(env).Run(context.Background(), classicSite(dir))
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,6 +405,7 @@ func TestCoreSampleConfigAndDeployTools(t *testing.T) {
 	// A sample config with injected code is critical.
 	write(t, filepath.Join(dir, "wp-config-sample.php"), "<?php @eval($_POST['x']);")
 	fs, _ = NewCoreIntegrity(env).Run(context.Background(), classicSite(dir))
+	identified(t, fs)
 	if fs[0].Severity != findings.Critical {
 		t.Errorf("expected critical first:\n%s", messages(fs))
 	}
@@ -455,6 +469,7 @@ func TestKnownMalwareNamesAndMissingText(t *testing.T) {
 	write(t, filepath.Join(dir, "wp-includes", "wp-feed.php"), "<?php // payload")
 	// The license.txt files are missing: not reported.
 	fs, err := NewCoreIntegrity(env).Run(context.Background(), classicSite(dir))
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}

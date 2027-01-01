@@ -97,8 +97,8 @@ func reachable(dir string, gid uint32, byGroup bool) bool {
 func (c *Permissions) multiUser() bool { return len(c.owners) > 1 }
 
 func (c *Permissions) Run(ctx context.Context, site discovery.Site) ([]findings.Finding, error) {
-	add := func(sev findings.Severity, path, msg string) findings.Finding {
-		return findings.Finding{Severity: sev, Check: c.ID(), Site: site.WebRoot, Path: path, Message: msg}
+	add := func(sev findings.Severity, key, path, msg string) findings.Finding {
+		return findings.Finding{Severity: sev, Check: c.ID(), Site: site.WebRoot, Key: key, Path: path, Message: msg}
 	}
 	var out []findings.Finding
 
@@ -117,9 +117,9 @@ func (c *Permissions) Run(ctx context.Context, site discovery.Site) ([]findings.
 			if c.multiUser() {
 				sev, who = findings.High, "every user of the server, and so by the other sites"
 			}
-			out = append(out, add(sev, f, fmt.Sprintf("%s (permissions %04o) can be read by %s: it holds the database password. Fix: %s", name, mode, who, fix)))
+			out = append(out, add(sev, "read by everyone", f, fmt.Sprintf("%s (permissions %04o) can be read by %s: it holds the database password. Fix: %s", name, mode, who, fix)))
 		case mode&0o040 != 0 && len(c.configGroups[st.Gid]) > 1 && reachable(filepath.Dir(f), st.Gid, true):
-			out = append(out, add(findings.High, f, fmt.Sprintf("%s (permissions %04o) can be read by group %s, shared with the sites of other users: they can read the database password. Fix: chmod 600 %s if PHP runs as the owner of the file, otherwise give each site its own group",
+			out = append(out, add(findings.High, "read by group", f, fmt.Sprintf("%s (permissions %04o) can be read by group %s, shared with the sites of other users: they can read the database password. Fix: chmod 600 %s if PHP runs as the owner of the file, otherwise give each site its own group",
 				name, mode, groupName(st.Gid), f)))
 		}
 	}
@@ -127,13 +127,13 @@ func (c *Permissions) Run(ctx context.Context, site discovery.Site) ([]findings.
 	// Files and directories writable by everyone.
 	ww, err := worldWritable(ctx, site)
 	if len(ww.dirs) > 0 {
-		out = append(out, listFinding(add, findings.High, ww.dirs, "directory writable by every user of the server: anyone can add PHP files to the site. Fix: chmod 755")...)
+		out = append(out, listFinding(add, findings.High, ww.dirs, "writable directory", "directory writable by every user of the server: anyone can add PHP files to the site. Fix: chmod 755")...)
 	}
 	if len(ww.php) > 0 {
-		out = append(out, listFinding(add, findings.High, ww.php, "PHP file writable by every user of the server: anyone can change the code of the site. Fix: chmod 644")...)
+		out = append(out, listFinding(add, findings.High, ww.php, "writable php", "PHP file writable by every user of the server: anyone can change the code of the site. Fix: chmod 644")...)
 	}
 	if len(ww.other) > 0 {
-		out = append(out, listFinding(add, findings.Medium, ww.other, "file writable by every user of the server. Fix: chmod 644")...)
+		out = append(out, listFinding(add, findings.Medium, ww.other, "writable file", "file writable by every user of the server. Fix: chmod 644")...)
 	}
 
 	// Sites sharing a system user are not isolated from each other.
@@ -142,7 +142,7 @@ func (c *Permissions) Run(ctx context.Context, site discovery.Site) ([]findings.
 		if len(shown) > 5 {
 			shown = append(shown[:5:5], fmt.Sprintf("and %d more", len(others)-5))
 		}
-		out = append(out, add(findings.Low, site.WebRoot, fmt.Sprintf("runs as system user %s like %d other site(s) (%s): a compromise of one exposes the others. Give each site its own user if they belong to different customers or purposes",
+		out = append(out, add(findings.Low, "shared user", site.WebRoot, fmt.Sprintf("runs as system user %s like %d other site(s) (%s): a compromise of one exposes the others. Give each site its own user if they belong to different customers or purposes",
 			site.Owner, len(others), strings.Join(shown, ", "))))
 	}
 	return out, err
@@ -167,15 +167,15 @@ func groupName(gid uint32) string {
 }
 
 // listFinding names up to five paths, then sums up the rest.
-func listFinding(add func(findings.Severity, string, string) findings.Finding, sev findings.Severity, paths []string, msg string) []findings.Finding {
+func listFinding(add func(sev findings.Severity, key, path, msg string) findings.Finding, sev findings.Severity, paths []string, key, msg string) []findings.Finding {
 	sort.Strings(paths)
 	var out []findings.Finding
 	for i, p := range paths {
 		if i == 5 {
-			out = append(out, add(sev, filepath.Dir(p), fmt.Sprintf("%d more: %s", len(paths)-5, msg)))
+			out = append(out, add(sev, "more "+key, filepath.Dir(p), fmt.Sprintf("%d more: %s", len(paths)-5, msg)))
 			break
 		}
-		out = append(out, add(sev, p, msg))
+		out = append(out, add(sev, key, p, msg))
 	}
 	return out
 }

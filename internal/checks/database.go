@@ -90,10 +90,14 @@ func SiteURLs(ctx context.Context, site discovery.Site) (map[string]string, erro
 	return dbscan.SiteURLs(ctx, sdb.db, sdb.blogs)
 }
 
+// URLChange is an address that is not the approved one. Key tells it from
+// the others of the site (findings.Finding).
+type URLChange struct{ Key, Message string }
+
 // URLChanges compares addresses with the approved ones, most important
 // first: home (where visitors go) before siteurl.
-func URLChanges(approved, current map[string]string, names map[int64]string) []string {
-	var out []string
+func URLChanges(approved, current map[string]string, names map[int64]string) []URLChange {
+	var out []URLChange
 	keys := make([]string, 0, len(current))
 	for k := range current {
 		keys = append(keys, k)
@@ -110,7 +114,10 @@ func URLChanges(approved, current map[string]string, names map[int64]string) []s
 		if n, ok := names[parseInt(blog)]; ok && len(names) > 1 {
 			where = fmt.Sprintf(" of site %s (%s)", blog, n)
 		}
-		out = append(out, fmt.Sprintf("%s%s changed from %s to %s", what, where, old, current[k]))
+		out = append(out, URLChange{
+			Key:     fmt.Sprintf("address %s from %s to %s", k, old, current[k]),
+			Message: fmt.Sprintf("%s%s changed from %s to %s", what, where, old, current[k]),
+		})
 	}
 	return out
 }
@@ -130,8 +137,8 @@ func (c *Database) Run(ctx context.Context, site discovery.Site) ([]findings.Fin
 		return nil, err
 	}
 	defer sdb.db.Close()
-	add := func(sev findings.Severity, msg string) findings.Finding {
-		return findings.Finding{Severity: sev, Check: c.ID(), Site: site.WebRoot, Message: msg}
+	add := func(sev findings.Severity, key, msg string) findings.Finding {
+		return findings.Finding{Severity: sev, Check: c.ID(), Site: site.WebRoot, Key: key, Message: msg}
 	}
 	names := map[int64]string{}
 	for _, b := range sdb.blogs {
@@ -144,12 +151,12 @@ func (c *Database) Run(ctx context.Context, site discovery.Site) ([]findings.Fin
 	if err != nil {
 		return out, err
 	}
-	key := admins.Key(site)
-	if rec, ok := c.store.Get(key); !ok {
-		c.store.Set(key, dbscan.URLRecord{URLs: urls, ApprovedAt: time.Now()})
+	siteKey := admins.Key(site)
+	if rec, ok := c.store.Get(siteKey); !ok {
+		c.store.Set(siteKey, dbscan.URLRecord{URLs: urls, ApprovedAt: time.Now()})
 	} else {
 		for _, ch := range URLChanges(rec.URLs, urls, names) {
-			out = append(out, add(findings.High, ch+" (approve with: wpatrol approve "+site.Name+")"))
+			out = append(out, add(findings.High, ch.Key, ch.Message+" (approve with: wpatrol approve "+site.Name+")"))
 		}
 	}
 
@@ -160,10 +167,10 @@ func (c *Database) Run(ctx context.Context, site discovery.Site) ([]findings.Fin
 	}
 	var injected []findings.Finding
 	for _, it := range items {
-		injected = append(injected, add(it.Severity, fmt.Sprintf("%s in the database, %s: %s", it.What, it.Where, it.Excerpt)))
+		injected = append(injected, add(it.Severity, "code "+it.Where+" "+it.What+" "+it.Excerpt, fmt.Sprintf("%s in the database, %s: %s", it.What, it.Where, it.Excerpt)))
 	}
 	findings.Sort(injected)
-	out = append(out, capFindings(injected, add(findings.High, ""), "more database rows with injected code")...)
+	out = append(out, capFindings(injected, add(findings.High, "", ""), "more database rows with injected code")...)
 
 	// Active plugins: an entry outside the plugins directory runs any file.
 	active, err := dbscan.ActivePlugins(ctx, sdb.db, sdb.creds, sdb.blogs, sdb.multisite)
@@ -173,17 +180,17 @@ func (c *Database) Run(ctx context.Context, site discovery.Site) ([]findings.Fin
 	for _, e := range active {
 		switch {
 		case strings.Contains(e, "..") || strings.HasPrefix(e, "/") || strings.Contains(e, "\\") || !strings.HasSuffix(strings.ToLower(e), ".php"):
-			out = append(out, add(findings.High, fmt.Sprintf("active plugin entry %q points outside the plugins directory: WordPress loads that file on every request", e)))
+			out = append(out, add(findings.High, "plugin outside "+e, fmt.Sprintf("active plugin entry %q points outside the plugins directory: WordPress loads that file on every request", e)))
 		case site.ContentDir != "":
 			if _, err := os.Stat(filepath.Join(site.ContentDir, "plugins", filepath.FromSlash(e))); os.IsNotExist(err) {
-				out = append(out, add(findings.Low, fmt.Sprintf("active plugin %q not found on disk: a leftover in the database (deactivate it from the dashboard, or with WP-CLI)", e)))
+				out = append(out, add(findings.Low, "plugin missing "+e, fmt.Sprintf("active plugin %q not found on disk: a leftover in the database (deactivate it from the dashboard, or with WP-CLI)", e)))
 			}
 		}
 	}
 
 	// Scheduled events: the first scan records the hooks as the reference.
 	var approved []string
-	rec, known := c.cron.Get(key)
+	rec, known := c.cron.Get(siteKey)
 	if known {
 		approved = append([]string{}, rec.Hooks...)
 	}
@@ -193,7 +200,7 @@ func (c *Database) Run(ctx context.Context, site discovery.Site) ([]findings.Fin
 		return out, fmt.Errorf("scheduled events: %w", err)
 	}
 	if !known {
-		c.cron.Set(key, dbscan.CronRecord{Hooks: hooks, ApprovedAt: time.Now()})
+		c.cron.Set(siteKey, dbscan.CronRecord{Hooks: hooks, ApprovedAt: time.Now()})
 	}
 	return out, nil
 }

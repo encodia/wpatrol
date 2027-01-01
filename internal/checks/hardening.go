@@ -46,8 +46,8 @@ func (c *Hardening) UseSites(sites []discovery.Site) {
 }
 
 func (c *Hardening) Run(_ context.Context, site discovery.Site) ([]findings.Finding, error) {
-	add := func(sev findings.Severity, path, msg string) findings.Finding {
-		return findings.Finding{Severity: sev, Check: c.ID(), Site: site.WebRoot, Path: path, Message: msg}
+	add := func(sev findings.Severity, key, path, msg string) findings.Finding {
+		return findings.Finding{Severity: sev, Check: c.ID(), Site: site.WebRoot, Key: key, Path: path, Message: msg}
 	}
 	var out []findings.Finding
 	config := ""
@@ -59,13 +59,13 @@ func (c *Hardening) Run(_ context.Context, site discovery.Site) ([]findings.Find
 		// Errors shown to visitors: WP_DEBUG_DISPLAY defaults to true.
 		display, defined := consts["WP_DEBUG_DISPLAY"]
 		if consts["WP_DEBUG"].On() && (!defined || display.On()) {
-			out = append(out, add(findings.Medium, config, "WP_DEBUG is on and errors are shown to visitors (WP_DEBUG_DISPLAY is not false): they reveal paths and details of the site. In production set WP_DEBUG to false, or WP_DEBUG_DISPLAY to false"))
+			out = append(out, add(findings.Medium, "WP_DEBUG", config, "WP_DEBUG is on and errors are shown to visitors (WP_DEBUG_DISPLAY is not false): they reveal paths and details of the site. In production set WP_DEBUG to false, or WP_DEBUG_DISPLAY to false"))
 		}
 		// The theme and plugin editor of the dashboard.
 		// (A value that cannot be read is given the benefit of the doubt.)
 		edit, defined := consts["DISALLOW_FILE_EDIT"]
 		if !consts["DISALLOW_FILE_MODS"].On() && (!defined || (edit.Known && !edit.On())) {
-			out = append(out, add(findings.Low, config, "DISALLOW_FILE_EDIT is not set: whoever gets an administrator account can write PHP code from the theme and plugin editor of the dashboard. Add define('DISALLOW_FILE_EDIT', true)"))
+			out = append(out, add(findings.Low, "DISALLOW_FILE_EDIT", config, "DISALLOW_FILE_EDIT is not set: whoever gets an administrator account can write PHP code from the theme and plugin editor of the dashboard. Add define('DISALLOW_FILE_EDIT', true)"))
 		}
 		// Secret keys.
 		var placeholders []string
@@ -75,7 +75,7 @@ func (c *Hardening) Run(_ context.Context, site discovery.Site) ([]findings.Find
 			}
 		}
 		if len(placeholders) > 0 {
-			out = append(out, add(findings.High, config, fmt.Sprintf("secret keys left at their example value (%s): login cookies can be forged. Generate new ones at https://api.wordpress.org/secret-key/1.1/salt/",
+			out = append(out, add(findings.High, "example keys", config, fmt.Sprintf("secret keys left at their example value (%s): login cookies can be forged. Generate new ones at https://api.wordpress.org/secret-key/1.1/salt/",
 				strings.Join(placeholders, ", "))))
 		}
 		if k := consts["AUTH_KEY"]; k.Known && len(c.keySites[k.Value]) > 1 {
@@ -86,7 +86,7 @@ func (c *Hardening) Run(_ context.Context, site discovery.Site) ([]findings.Find
 				}
 			}
 			sort.Strings(others)
-			out = append(out, add(findings.Medium, config, fmt.Sprintf("same secret keys as %s (a copied configuration): give every site its own keys, from https://api.wordpress.org/secret-key/1.1/salt/",
+			out = append(out, add(findings.Medium, "shared keys", config, fmt.Sprintf("same secret keys as %s (a copied configuration): give every site its own keys, from https://api.wordpress.org/secret-key/1.1/salt/",
 				strings.Join(others, ", "))))
 		}
 		// Debug log in the web root.
@@ -99,7 +99,7 @@ func (c *Hardening) Run(_ context.Context, site discovery.Site) ([]findings.Find
 		}
 		if logPath != "" && strings.HasPrefix(logPath, site.WebRoot+string(filepath.Separator)) {
 			if info, err := os.Stat(logPath); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
-				out = append(out, add(findings.Medium, logPath, fmt.Sprintf("debug log (%s) inside the web root: it can be downloaded, and holds paths, queries and sometimes personal data. Delete it, and set WP_DEBUG_LOG to a path outside the web root",
+				out = append(out, add(findings.Medium, "debug log", logPath, fmt.Sprintf("debug log (%s) inside the web root: it can be downloaded, and holds paths, queries and sometimes personal data. Delete it, and set WP_DEBUG_LOG to a path outside the web root",
 					humanSize(info.Size()))))
 			}
 		}
@@ -109,15 +109,19 @@ func (c *Hardening) Run(_ context.Context, site discovery.Site) ([]findings.Find
 	for _, vcs := range []string{".git", ".svn", ".hg"} {
 		p := filepath.Join(site.WebRoot, vcs)
 		if info, err := os.Stat(p); err == nil && info.IsDir() {
-			out = append(out, add(findings.Medium, p, vcs+" directory in the web root: the code and its history can be downloaded unless the web server blocks it. Deploy without it, or deny access to it"))
+			out = append(out, add(findings.Medium, "repository", p, vcs+" directory in the web root: the code and its history can be downloaded unless the web server blocks it. Deploy without it, or deny access to it"))
 		}
 	}
 
 	// PHP settings in the web root.
 	for _, name := range []string{".user.ini", "php.ini"} {
 		p := filepath.Join(site.WebRoot, name)
+		seen := map[string]bool{} // a setting can be repeated
 		for _, s := range dangerousINI(p) {
-			out = append(out, add(s.sev, p, s.msg))
+			if !seen[s.key] {
+				seen[s.key] = true
+				out = append(out, add(s.sev, s.key, p, s.msg))
+			}
 		}
 	}
 	return out, nil
@@ -125,6 +129,7 @@ func (c *Hardening) Run(_ context.Context, site discovery.Site) ([]findings.Find
 
 type iniFinding struct {
 	sev findings.Severity
+	key string
 	msg string
 }
 
@@ -151,12 +156,12 @@ func dangerousINI(path string) []iniFinding {
 		on := v == "1" || v == "on" || v == "true" || v == "yes"
 		switch {
 		case k == "allow_url_include" && on:
-			out = append(out, iniFinding{findings.High, "allow_url_include is on: PHP can include code from remote addresses, which turns many vulnerabilities into remote code execution"})
+			out = append(out, iniFinding{findings.High, k, "allow_url_include is on: PHP can include code from remote addresses, which turns many vulnerabilities into remote code execution"})
 		case k == "display_errors" && on:
-			out = append(out, iniFinding{findings.Medium, "display_errors is on: errors with paths and details are shown to visitors"})
+			out = append(out, iniFinding{findings.Medium, k, "display_errors is on: errors with paths and details are shown to visitors"})
 		case k == "auto_prepend_file" || k == "auto_append_file":
 			if v != "" && v != "none" && !strings.Contains(v, "wordfence-waf.php") {
-				out = append(out, iniFinding{findings.High, fmt.Sprintf("%s runs %s on every request: check that it is yours (a known way to keep malware running)", k, v)})
+				out = append(out, iniFinding{findings.High, k + " " + v, fmt.Sprintf("%s runs %s on every request: check that it is yours (a known way to keep malware running)", k, v)})
 			}
 		}
 	}

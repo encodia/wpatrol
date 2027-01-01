@@ -24,6 +24,7 @@ func TestUploadsClean(t *testing.T) {
 
 	site := discovery.Site{WebRoot: "/srv/site", ContentDir: content}
 	fs, err := UploadsPHP{}.Run(context.Background(), site)
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,6 +51,7 @@ func TestUploadsCompromised(t *testing.T) {
 
 	site := discovery.Site{WebRoot: "/srv/site", ContentDir: content}
 	fs, err := UploadsPHP{}.Run(context.Background(), site)
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,6 +76,7 @@ func TestUploadsCompromised(t *testing.T) {
 func TestUploadsMissingDirectoryIsFine(t *testing.T) {
 	site := discovery.Site{WebRoot: "/srv/site", ContentDir: t.TempDir()}
 	fs, err := UploadsPHP{}.Run(context.Background(), site)
+	identified(t, fs)
 	if err != nil || len(fs) != 0 {
 		t.Errorf("expected nothing, got %v %v", fs, err)
 	}
@@ -114,6 +117,7 @@ func TestUploadsSymlinkedToShared(t *testing.T) {
 		t.Fatal(err)
 	}
 	fs, err := UploadsPHP{}.Run(context.Background(), discovery.Site{WebRoot: "/srv/site", ContentDir: content})
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}

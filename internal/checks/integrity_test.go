@@ -91,6 +91,7 @@ func TestPluginIntegrity(t *testing.T) {
 	run := func() []findings.Finding {
 		t.Helper()
 		fs, err := NewPluginIntegrity(env).Run(context.Background(), site)
+		identified(t, fs)
 		if err != nil {
 			t.Fatal(err)
 		}

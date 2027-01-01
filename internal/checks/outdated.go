@@ -53,8 +53,8 @@ const phpWarnBefore = 90 * 24 * time.Hour
 
 func (c *Outdated) Run(ctx context.Context, site discovery.Site) ([]findings.Finding, error) {
 	c.once.Do(func() { c.pools = outdated.Pools(c.poolRoot) })
-	add := func(sev findings.Severity, path, msg string) findings.Finding {
-		return findings.Finding{Severity: sev, Check: c.ID(), Site: site.WebRoot, Path: path, Message: msg}
+	add := func(sev findings.Severity, key, path, msg string) findings.Finding {
+		return findings.Finding{Severity: sev, Check: c.ID(), Site: site.WebRoot, Key: key, Path: path, Message: msg}
 	}
 	var out []findings.Finding
 	var firstErr error
@@ -121,11 +121,11 @@ func (c *Outdated) Run(ctx context.Context, site discovery.Site) ([]findings.Fin
 			if reason == "" {
 				reason = info.Reason
 			}
-			out = append(out, add(sev, sw.Path, fmt.Sprintf("%s was closed on wordpress.org on %s (reason: %s): it gets no more updates, not even for security. Remove or replace it",
+			out = append(out, add(sev, "closed", sw.Path, fmt.Sprintf("%s was closed on wordpress.org on %s (reason: %s): it gets no more updates, not even for security. Remove or replace it",
 				label, info.ClosedDate, reason)))
 		default:
 			if !info.LastUpdated.IsZero() && now.Sub(info.LastUpdated) > abandonedAfter {
-				out = append(out, add(findings.Low, sw.Path, fmt.Sprintf("%s has not been updated by its author since %s: abandoned software does not get security fixes, consider replacing it",
+				out = append(out, add(findings.Low, "abandoned", sw.Path, fmt.Sprintf("%s has not been updated by its author since %s: abandoned software does not get security fixes, consider replacing it",
 					label, info.LastUpdated.Format("2006-01-02"))))
 			}
 			if sw.Version != "" && info.Version != "" && phpver.Compare(sw.Version, info.Version) < 0 {
@@ -144,9 +144,9 @@ func (c *Outdated) Run(ctx context.Context, site discovery.Site) ([]findings.Fin
 			if latest != "" {
 				to = latest
 			}
-			out = append(out, add(findings.High, site.CoreDir, fmt.Sprintf("WordPress %s has security fixes that are not installed: update to %s", site.Version, to)))
+			out = append(out, add(findings.High, "core security", site.CoreDir, fmt.Sprintf("WordPress %s has security fixes that are not installed: update to %s", site.Version, to)))
 		case "outdated":
-			out = append(out, add(findings.Low, site.CoreDir, fmt.Sprintf("WordPress %s is the last release of an older branch: it gets security fixes, but newer versions are available", site.Version)))
+			out = append(out, add(findings.Low, "core branch", site.CoreDir, fmt.Sprintf("WordPress %s is the last release of an older branch: it gets security fixes, but newer versions are available", site.Version)))
 		}
 	}
 
@@ -156,9 +156,9 @@ func (c *Outdated) Run(ctx context.Context, site discovery.Site) ([]findings.Fin
 		switch {
 		case !ok:
 		case now.After(end):
-			out = append(out, add(findings.Medium, site.WebRoot, fmt.Sprintf("PHP %s, which runs this site, has not received security fixes since %s: move the site to a supported version", v, end.Format("2006-01-02"))))
+			out = append(out, add(findings.Medium, "php "+v, site.WebRoot, fmt.Sprintf("PHP %s, which runs this site, has not received security fixes since %s: move the site to a supported version", v, end.Format("2006-01-02"))))
 		case end.Sub(now) < phpWarnBefore:
-			out = append(out, add(findings.Low, site.WebRoot, fmt.Sprintf("PHP %s, which runs this site, stops receiving security fixes on %s: plan the move to a newer version", v, end.Format("2006-01-02"))))
+			out = append(out, add(findings.Low, "php "+v, site.WebRoot, fmt.Sprintf("PHP %s, which runs this site, stops receiving security fixes on %s: plan the move to a newer version", v, end.Format("2006-01-02"))))
 		}
 	}
 
@@ -168,7 +168,7 @@ func (c *Outdated) Run(ctx context.Context, site discovery.Site) ([]findings.Fin
 		if n > 10 {
 			updates = append(updates[:10:10], fmt.Sprintf("and %d more", n-10))
 		}
-		out = append(out, add(findings.Info, "", fmt.Sprintf("%d plugin and theme update(s) available: %s", n, strings.Join(updates, "; "))))
+		out = append(out, add(findings.Info, "updates", "", fmt.Sprintf("%d plugin and theme update(s) available: %s", n, strings.Join(updates, "; "))))
 	}
 	if firstErr != nil {
 		return out, fmt.Errorf("release information not complete: %w", firstErr)

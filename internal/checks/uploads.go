@@ -80,8 +80,8 @@ func (u UploadsPHP) Run(ctx context.Context, site discovery.Site) ([]findings.Fi
 		unreadable                         int
 	)
 	reviewer := newHtaccessReviewer(ctx, u.env, site)
-	add := func(sev findings.Severity, path, msg string) findings.Finding {
-		return findings.Finding{Severity: sev, Check: u.ID(), Site: site.WebRoot, Path: path, Message: msg}
+	add := func(sev findings.Severity, key, path, msg string) findings.Finding {
+		return findings.Finding{Severity: sev, Check: u.ID(), Site: site.WebRoot, Key: key, Path: path, Message: msg}
 	}
 
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
@@ -111,15 +111,15 @@ func (u UploadsPHP) Run(ctx context.Context, site discovery.Site) ([]findings.Fi
 				if dangerous, err := fileContainsDangerous(path); err != nil {
 					unreadable++
 				} else if dangerous {
-					phpFiles = append(phpFiles, add(findings.High, path, knownUploadsFile(path)+" containing suspicious code (eval, system, base64_decode...)"))
+					phpFiles = append(phpFiles, add(findings.High, "php file", path, knownUploadsFile(path)+" containing suspicious code (eval, system, base64_decode...)"))
 				} else {
-					infos = append(infos, add(findings.Info, path, knownUploadsFile(path)+": custom code by design, review it now and then"))
+					infos = append(infos, add(findings.Info, "php file", path, knownUploadsFile(path)+": custom code by design, review it now and then"))
 				}
 			default:
-				phpFiles = append(phpFiles, add(findings.High, path, "PHP file in the uploads directory"))
+				phpFiles = append(phpFiles, add(findings.High, "php file", path, "PHP file in the uploads directory"))
 			}
 		case name == ".user.ini" || name == "php.ini":
-			phpFiles = append(phpFiles, add(findings.High, path, "PHP configuration file in uploads: it can load code on every request (auto_prepend_file)"))
+			phpFiles = append(phpFiles, add(findings.High, "php settings", path, "PHP configuration file in uploads: it can load code on every request (auto_prepend_file)"))
 		case name == ".htaccess":
 			// One finding per file, with everything found in it.
 			v := reviewer.review(path)
@@ -135,13 +135,13 @@ func (u UploadsPHP) Run(ctx context.Context, site discovery.Site) ([]findings.Fi
 				htaccess = append(htaccess, htaccessHit{path: path, verdict: v, message: strings.Join(msgs, "; ")})
 			}
 		case strings.Contains(name, ".php."):
-			hidden = append(hidden, add(findings.Medium, path, "file name hides a PHP extension"))
+			hidden = append(hidden, add(findings.Medium, "hidden extension", path, "file name hides a PHP extension"))
 		default:
 			found, err := state.sniff(path, d, flagged)
 			if err != nil {
 				unreadable++
 			} else if found {
-				disguised = append(disguised, add(findings.Critical, path, "PHP code hidden in a file with a non-PHP extension"))
+				disguised = append(disguised, add(findings.Critical, "hidden php", path, "PHP code hidden in a file with a non-PHP extension"))
 			}
 		}
 		return nil
@@ -152,11 +152,11 @@ func (u UploadsPHP) Run(ctx context.Context, site discovery.Site) ([]findings.Fi
 	}
 
 	var out []findings.Finding
-	out = append(out, reportHtaccess(htaccess, add(findings.High, dir, ""), ".htaccess allows only a list of PHP files: the signature of known malware",
+	out = append(out, reportHtaccess(htaccess, add(findings.High, "", dir, ""), ".htaccess allows only a list of PHP files: the signature of known malware",
 		"%d .htaccess files in uploads allow only a list of PHP files: the signature of known malware")...)
-	out = append(out, capFindings(disguised, add(findings.Critical, dir, ""), "more files with hidden PHP code in uploads")...)
-	out = append(out, capFindings(phpFiles, add(findings.High, dir, ""), "more PHP files in uploads")...)
-	out = append(out, capFindings(hidden, add(findings.Medium, dir, ""), "more files hiding a PHP extension in uploads")...)
+	out = append(out, capFindings(disguised, add(findings.Critical, "", dir, ""), "more files with hidden PHP code in uploads")...)
+	out = append(out, capFindings(phpFiles, add(findings.High, "", dir, ""), "more PHP files in uploads")...)
+	out = append(out, capFindings(hidden, add(findings.Medium, "", dir, ""), "more files hiding a PHP extension in uploads")...)
 	out = append(out, infos...)
 
 	// Only a complete walk moves the mark: files that could not be read

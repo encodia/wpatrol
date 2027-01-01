@@ -112,8 +112,8 @@ func (c *CoreIntegrity) Run(ctx context.Context, site discovery.Site) ([]finding
 		missing    []string
 		unreadable int
 	)
-	add := func(sev findings.Severity, path, msg string) findings.Finding {
-		return findings.Finding{Severity: sev, Check: c.ID(), Site: site.WebRoot, Path: path, Message: msg}
+	add := func(sev findings.Severity, key, path, msg string) findings.Finding {
+		return findings.Finding{Severity: sev, Check: c.ID(), Site: site.WebRoot, Key: key, Path: path, Message: msg}
 	}
 
 	hashes := loadFileCache(siteCachePath(c.dir, site.WebRoot), coreCacheVersion)
@@ -143,17 +143,17 @@ func (c *CoreIntegrity) Run(ctx context.Context, site discovery.Site) ([]finding
 			if dangerous, err := fileContainsDangerous(full); err != nil {
 				unreadable++
 			} else if dangerous {
-				modified = append(modified, add(findings.Critical, full, "wp-config-sample.php was modified and contains suspicious code (eval, system, base64_decode...)"))
+				modified = append(modified, add(findings.Critical, "modified", full, "wp-config-sample.php was modified and contains suspicious code (eval, system, base64_decode...)"))
 			} else {
-				modified = append(modified, add(findings.Low, full, "wp-config-sample.php was edited (WordPress never loads it)"))
+				modified = append(modified, add(findings.Low, "modified", full, "wp-config-sample.php was edited (WordPress never loads it)"))
 			}
 		case got != want:
-			modified = append(modified, add(modifiedSeverity(rel), full, "core file differs from the official WordPress "+site.Version+" release"))
+			modified = append(modified, add(modifiedSeverity(rel), "modified", full, "core file differs from the official WordPress "+site.Version+" release"))
 		}
 	}
 
 	sort.Slice(modified, func(i, j int) bool { return modified[i].Path < modified[j].Path })
-	out = append(out, capFindings(modified, add(findings.Critical, "", ""), "more core files differ from the official release")...)
+	out = append(out, capFindings(modified, add(findings.Critical, "", "", ""), "more core files differ from the official release")...)
 
 	extras, truncated, err := c.extraFiles(site, sums)
 	if err != nil {
@@ -179,17 +179,17 @@ func (c *CoreIntegrity) Run(ctx context.Context, site discovery.Site) ([]finding
 	switch len(cut) {
 	case 0:
 	case 1:
-		out = append(out, add(findings.Medium, cut[0], "core file is missing: its name was cut at 100 characters when the WordPress archive was extracted. "+hint))
+		out = append(out, add(findings.Medium, "cut names", cut[0], "core file is missing: its name was cut at 100 characters when the WordPress archive was extracted. "+hint))
 	default:
-		out = append(out, add(findings.Medium, commonDir(cut),
+		out = append(out, add(findings.Medium, "cut names", commonDir(cut),
 			fmt.Sprintf("%d core files are missing: their names were cut at 100 characters when the WordPress archive was extracted. %s", len(cut), hint)))
 	}
 	for i, p := range plain {
 		if i == maxDetailed {
-			out = append(out, add(findings.Medium, "", fmt.Sprintf("%d more core files are missing", len(plain)-maxDetailed)))
+			out = append(out, add(findings.Medium, "more missing", "", fmt.Sprintf("%d more core files are missing", len(plain)-maxDetailed)))
 			break
 		}
-		out = append(out, add(findings.Medium, p, "core file is missing"))
+		out = append(out, add(findings.Medium, "missing", p, "core file is missing"))
 	}
 
 	// Truncated copies of files that also exist with their full name: leftovers.
@@ -201,9 +201,9 @@ func (c *CoreIntegrity) Run(ctx context.Context, site discovery.Site) ([]finding
 	switch len(copies) {
 	case 0:
 	case 1:
-		out = append(out, add(findings.Low, copies[0], "truncated copy of a core file, left by an incomplete extraction of the WordPress archive: safe to delete"))
+		out = append(out, add(findings.Low, "truncated copies", copies[0], "truncated copy of a core file, left by an incomplete extraction of the WordPress archive: safe to delete"))
 	default:
-		out = append(out, add(findings.Low, commonDir(copies),
+		out = append(out, add(findings.Low, "truncated copies", commonDir(copies),
 			fmt.Sprintf("%d truncated copies of core files, left by an incomplete extraction of the WordPress archive: safe to delete", len(copies))))
 	}
 	out = append(out, extras...)
@@ -225,8 +225,8 @@ func (c *CoreIntegrity) extraFiles(site discovery.Site, sums map[string]string) 
 	truncated := map[string]string{}
 	var htaccess []string
 	listings := 0
-	add := func(sev findings.Severity, path, msg string) findings.Finding {
-		return findings.Finding{Severity: sev, Check: c.ID(), Site: site.WebRoot, Path: path, Message: msg}
+	add := func(sev findings.Severity, key, path, msg string) findings.Finding {
+		return findings.Finding{Severity: sev, Check: c.ID(), Site: site.WebRoot, Key: key, Path: path, Message: msg}
 	}
 
 	var walkErr error
@@ -247,11 +247,11 @@ func (c *CoreIntegrity) extraFiles(site discovery.Site, sums map[string]string) 
 			}
 			switch name := strings.ToLower(d.Name()); {
 			case knownMalwareNames[name] != "":
-				extraPHP = append(extraPHP, add(findings.Critical, path, "file name used by known malware ("+knownMalwareNames[name]+")"))
+				extraPHP = append(extraPHP, add(findings.Critical, "malware name", path, "file name used by known malware ("+knownMalwareNames[name]+")"))
 			case isPHP(name):
-				extraPHP = append(extraPHP, add(findings.High, path, "PHP file not part of WordPress found in a core directory"))
+				extraPHP = append(extraPHP, add(findings.High, "extra php", path, "PHP file not part of WordPress found in a core directory"))
 			case name == ".user.ini" || name == "php.ini":
-				extraPHP = append(extraPHP, add(findings.High, path, "PHP configuration file in a core directory: it can load code on every request (auto_prepend_file)"))
+				extraPHP = append(extraPHP, add(findings.High, "php settings", path, "PHP configuration file in a core directory: it can load code on every request (auto_prepend_file)"))
 			case name == ".htaccess":
 				htaccess = append(htaccess, path)
 			case name == ".listing":
@@ -259,9 +259,9 @@ func (c *CoreIntegrity) extraFiles(site discovery.Site, sums map[string]string) 
 			case truncatedOf(filepath.ToSlash(rel), sums) != "":
 				truncated[filepath.Join(site.CoreDir, filepath.FromSlash(truncatedOf(filepath.ToSlash(rel), sums)))] = path
 			case isBackupOfCore(filepath.ToSlash(rel), sums):
-				extraOther = append(extraOther, add(findings.Low, path, "backup copy of a core file (left by a manual edit or patch): delete it if it is not needed"))
+				extraOther = append(extraOther, add(findings.Low, "backup copy", path, "backup copy of a core file (left by a manual edit or patch): delete it if it is not needed"))
 			default:
-				extraOther = append(extraOther, add(findings.Low, path, "file not part of WordPress found in a core directory"))
+				extraOther = append(extraOther, add(findings.Low, "extra file", path, "file not part of WordPress found in a core directory"))
 			}
 			return nil
 		})
@@ -298,10 +298,10 @@ func (c *CoreIntegrity) extraFiles(site discovery.Site, sums map[string]string) 
 		if tool, err := deploymentTool(full); err != nil {
 			walkErr = err
 		} else if tool != "" {
-			extraOther = append(extraOther, add(findings.Low, full, tool+" in the web root: harmless, but deployment files are better kept out of it"))
+			extraOther = append(extraOther, add(findings.Low, "deployment tool", full, tool+" in the web root: harmless, but deployment files are better kept out of it"))
 			continue
 		}
-		extraPHP = append(extraPHP, add(rootSeverity, filepath.Join(site.CoreDir, name), "PHP file not part of WordPress found in the core root"))
+		extraPHP = append(extraPHP, add(rootSeverity, "extra php", filepath.Join(site.CoreDir, name), "PHP file not part of WordPress found in the core root"))
 	}
 
 	// Web root of layouts with WordPress in a subdirectory (Bedrock,
@@ -317,7 +317,7 @@ func (c *CoreIntegrity) extraFiles(site discovery.Site, sums map[string]string) 
 			if e.IsDir() || !isPHP(name) || expectedWebRootFiles[name] {
 				continue
 			}
-			extraPHP = append(extraPHP, add(findings.High, filepath.Join(site.WebRoot, name),
+			extraPHP = append(extraPHP, add(findings.High, "extra php", filepath.Join(site.WebRoot, name),
 				"PHP file in the web root of a "+string(site.Layout)+" site, where only index.php and wp-config.php belong"))
 		}
 	}
@@ -336,23 +336,23 @@ func (c *CoreIntegrity) extraFiles(site discovery.Site, sums map[string]string) 
 		if len(names) > 0 {
 			msg += ". Files it allows that are not part of WordPress, probably backdoors: " + strings.Join(names, ", ")
 		}
-		extraPHP = append(extraPHP, add(findings.Critical, sample, msg))
+		extraPHP = append(extraPHP, add(findings.Critical, "htaccess allow-list", sample, msg))
 	} else if nested >= 3 {
-		extraOther = append(extraOther, add(findings.High, filepath.Join(site.CoreDir, "wp-admin"),
+		extraOther = append(extraOther, add(findings.High, "htaccess pattern", filepath.Join(site.CoreDir, "wp-admin"),
 			fmt.Sprintf(".htaccess files in %d core directories: a pattern typical of malware that blocks every file except its own", len(htaccess))))
 	} else {
 		for _, h := range htaccess {
-			extraOther = append(extraOther, add(findings.Info, h, "Apache configuration file in a core directory (often added as hardening: check its content)"))
+			extraOther = append(extraOther, add(findings.Info, "htaccess", h, "Apache configuration file in a core directory (often added as hardening: check its content)"))
 		}
 	}
 	if listings > 0 {
-		extraOther = append(extraOther, add(findings.Low, site.CoreDir,
+		extraOther = append(extraOther, add(findings.Low, "listing files", site.CoreDir,
 			fmt.Sprintf("%d .listing files in core directories: left by wget when the site was copied over FTP, safe to delete", listings)))
 	}
 
 	var out []findings.Finding
-	out = append(out, capFindings(extraPHP, add(findings.High, "", ""), "more unexpected PHP files in core directories")...)
-	out = append(out, capFindings(extraOther, add(findings.Low, "", ""), "more unexpected files in core directories")...)
+	out = append(out, capFindings(extraPHP, add(findings.High, "", "", ""), "more unexpected PHP files in core directories")...)
+	out = append(out, capFindings(extraOther, add(findings.Low, "", "", ""), "more unexpected files in core directories")...)
 	return out, truncated, walkErr
 }
 
@@ -436,7 +436,18 @@ func capFindings(list []findings.Finding, summary findings.Finding, msg string) 
 		return list
 	}
 	summary.Message = fmt.Sprintf("%d %s", len(list)-maxDetailed, msg)
+	summary.Key = moreKey(summary.Check, msg, len(list)-maxDetailed)
 	return append(list[:maxDetailed:maxDetailed], summary)
+}
+
+// moreKey is the key of a finding that only counts what has no room. When
+// these are signs of a compromise the count is part of it: one more infected
+// file must not go unnoticed because there are many already.
+func moreKey(check, what string, n int) string {
+	if checkCategory[check] == findings.Compromise {
+		return fmt.Sprintf("%d %s", n, what)
+	}
+	return what
 }
 
 func (c *CoreIntegrity) checksums(ctx context.Context, version, locale string) (map[string]string, error) {

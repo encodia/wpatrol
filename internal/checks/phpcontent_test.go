@@ -128,6 +128,7 @@ func TestUploadsRealWorldFalsePositives(t *testing.T) {
 
 	site := discovery.Site{WebRoot: "/srv/site", ContentDir: content}
 	fs, err := UploadsPHP{}.Run(context.Background(), site)
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,6 +144,7 @@ func TestUploadsConfigFiles(t *testing.T) {
 	write(t, filepath.Join(up, "2025", ".htaccess"), "AddHandler application/x-httpd-php .jpg\n")
 	site := discovery.Site{WebRoot: "/srv/site", ContentDir: content}
 	fs, err := UploadsPHP{}.Run(context.Background(), site)
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,6 +193,7 @@ func TestKnownUploadsFiles(t *testing.T) {
 	write(t, filepath.Join(content, "uploads", "wpallimport", "functions.php"), "<?php\nfunction my_price($p) { return $p * 1.22; }\n")
 	site := discovery.Site{WebRoot: "/srv/site", ContentDir: content}
 	fs, err := UploadsPHP{}.Run(context.Background(), site)
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,6 +202,7 @@ func TestKnownUploadsFiles(t *testing.T) {
 	}
 	write(t, filepath.Join(content, "uploads", "wpallimport", "functions.php"), "<?php eval(base64_decode('...'));")
 	fs, _ = UploadsPHP{}.Run(context.Background(), site)
+	identified(t, fs)
 	if len(fs) != 1 || fs[0].Severity != findings.High {
 		t.Errorf("expected one high finding:\n%s", messages(fs))
 	}
