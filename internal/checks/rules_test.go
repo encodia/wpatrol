@@ -136,16 +136,94 @@ func TestRuleSeverityAndMessage(t *testing.T) {
 	rs := loadTestRules(t, `
 		rule a { meta: severity = "Medium" condition: true }
 		rule b { meta: severity = "info" condition: true }
+		rule d { meta: score = 80 condition: true }
+		rule e { meta: score = 75 condition: true }
+		rule f { meta: score = 40 condition: true }
+		rule g { meta: score = 900 condition: true }
+		rule h { meta: score = 90 severity = "low" condition: true }
 		rule c { meta: severity = "urgent" description = "`+strings.Repeat("é", 250)+`" condition: true }`)
-	if s := ruleSeverity(rs.Rule(0)); s != findings.Medium {
-		t.Errorf("a: %v", s)
-	}
-	for _, i := range []int{1, 2} {
-		if s := ruleSeverity(rs.Rule(i)); s != findings.High {
-			t.Errorf("rule %d: %v", i, s)
+	want := map[string]findings.Severity{"a": findings.Medium, "b": findings.High, "c": findings.High, "d": findings.Critical,
+		"e": findings.High, "f": findings.Medium, "g": findings.High, "h": findings.Low}
+	for i := range len(want) {
+		if r := rs.Rule(i); ruleSeverity(r) != want[r.Name] {
+			t.Errorf("rule %s: %v, want %v", r.Name, ruleSeverity(r), want[r.Name])
 		}
 	}
-	if m := ruleMessage(rs.Rule(2)); !strings.HasSuffix(m, strings.Repeat("é", 200)+"…") {
+	if m := ruleMessage(rs.Rule(len(want) - 1)); !strings.HasSuffix(m, strings.Repeat("é", 200)+"…") {
 		t.Errorf("message not truncated: %q", m)
 	}
 }
+
+// A bug of the rule engine must cost the result of the rules on a file, not
+// the scan.
+func TestContentMalwareRulesFailure(t *testing.T) {
+	content := t.TempDir()
+	write(t, filepath.Join(content, "plugins/a/bad.php"), "<?php // breaks the rules")
+	write(t, filepath.Join(content, "plugins/a/known.php"), "<?php @eval(base64_decode('x'));")
+	write(t, filepath.Join(content, "plugins/a/z.php"), "<?php // wso_test_marker")
+	fail := true
+	runRules = func(rs *yara.Rules, f yara.File) (int, error) {
+		if fail && strings.Contains(string(f.Data), "breaks") {
+			return -1, errors.New("internal error matching rule X")
+		}
+		return rs.Match(f)
+	}
+	defer func() { runRules = (*yara.Rules).Match }()
+
+	env := &Env{StateDir: t.TempDir(), MalwareRules: loadTestRules(t, testRules)}
+	site := discovery.Site{WebRoot: "/srv/site", ContentDir: content}
+	fs, err := NewContentMalware(env).Run(t.Context(), site)
+	if len(fs) != 2 {
+		t.Errorf("the other files must still be checked:\n%s", messages(fs))
+	}
+	if err == nil || !strings.Contains(err.Error(), "1 files") || !strings.Contains(err.Error(), "bad.php: internal error matching rule X") {
+		t.Errorf("error: %v", err)
+	}
+	// The failure is not cached as a clean file.
+	if _, err := NewContentMalware(env).Run(t.Context(), site); err == nil {
+		t.Error("the second scan does not report the failure")
+	}
+	fail = false
+	if _, err := NewContentMalware(env).Run(t.Context(), site); err != nil {
+		t.Error(err)
+	}
+}
+
+// Offsets in large files, of which only the beginning and the end are
+// read, are those of the real file.
+func TestRulesOnPartOfFile(t *testing.T) {
+	const size = 3 << 20
+	content := []byte(strings.Repeat(" ", size))
+	copy(content, "<?php")
+	copy(content[size-8:], "tailmark")
+	p := filepath.Join(t.TempDir(), "large.php")
+	write(t, p, string(content))
+	data, err := readHeadTail(p, size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for cond, want := range map[string]bool{
+		"$tail at filesize - 8":                          true,
+		"$tail in (filesize - 100 .. filesize)":          true,
+		"@tail[1] == 3145720":                            true,
+		"uint32be(filesize - 4) == 0x6d61726b":           true,
+		"uint16be(0) == 0x3c3f":                          true,
+		"$tail in (0 .. 1000000)":                        false,
+		"uint8(1000000) == 0x20":                         false,
+		"uint8(262144) == 0x0a":                          false,
+		"uint16(262143) >= 0":                            false,
+		`hash.md5(0, filesize) != "x"`:                   false,
+		`hash.md5(filesize - 4, 4) == "` + markMD5 + `"`: true,
+	} {
+		rs := loadTestRules(t, `import "hash" rule r { strings: $tail = "tailmark" condition: $tail and (`+cond+`) }`)
+		if len(rs.Skipped) > 0 {
+			t.Fatal(rs.Skipped)
+		}
+		if i, err := rs.Match(ruleFile(data, size)); err != nil || (i == 0) != want {
+			t.Errorf("%s: %d %v, want %v", cond, i, err, want)
+		}
+	}
+}
+
+// markMD5 is the MD5 of "mark".
+const markMD5 = "ea82410c7a9991816b5eeeebe195e20a"

@@ -28,7 +28,9 @@ func IsUnsupported(err error) bool {
 // fileParser reads the rules of one file, which form a namespace: rules
 // refer to the rules defined before them in the same file.
 type fileParser struct {
-	file    string
+	file string
+	lex  *lexer
+	// toks are the tokens read and not yet dropped, pos the current one.
 	toks    []token
 	pos     int
 	rules   map[string]*Rule
@@ -36,24 +38,37 @@ type fileParser struct {
 	ns      *namespace
 	out     *Rules
 	// read returns the content of an included file (nil: include is an
-	// error); including lists the files being read, against cycles.
+	// error). including lists the files being read, against cycles, and
+	// included those already read: reading them again would only define the
+	// same rules twice.
 	read      func(path string) ([]byte, error)
 	including []string
+	included  map[string]bool
 	// skippedGlobal is a global rule that could not be loaded: it would
 	// have restricted every rule of the file, so none can be used.
 	skippedGlobal string
 }
 
-// maxIncludeDepth bounds nested includes.
-const maxIncludeDepth = 16
+// Limits on what a rule file can ask for: rule sets come from third parties,
+// and a stack overflow or the exhaustion of the memory would stop the scan
+// without a chance to recover. Real rules stay far below them.
+const (
+	// maxIncludeDepth bounds nested includes.
+	maxIncludeDepth = 16
+	// maxRuleTokens bounds the length of a rule.
+	maxRuleTokens = 1 << 20
+	// maxDepth bounds nested parentheses, indexes, not and minus.
+	maxDepth = 200
+	// maxOperators bounds the arithmetic operators of a condition: each
+	// one nests the expression on its left.
+	maxOperators = 1000
+	// maxReferences bounds the chains of rules that use other rules.
+	maxReferences = 100
+)
 
 func parseFile(file string, src []byte, out *Rules, read func(string) ([]byte, error)) error {
-	toks, err := lex(string(src))
-	if err != nil {
-		return err
-	}
-	fp := &fileParser{file: file, toks: toks, rules: map[string]*Rule{}, skipped: map[string]string{}, ns: &namespace{},
-		out: out, read: read, including: []string{file}}
+	fp := &fileParser{file: file, lex: newLexer(string(src)), rules: map[string]*Rule{}, skipped: map[string]string{},
+		ns: &namespace{}, out: out, read: read, including: []string{file}, included: map[string]bool{}}
 	if err := fp.parse(); err != nil {
 		return err
 	}
@@ -67,9 +82,28 @@ func parseFile(file string, src []byte, out *Rules, read func(string) ([]byte, e
 			out.Skipped = append(out.Skipped, Skipped{File: r.File, Rule: r.Name,
 				Reason: "global rule " + fp.skippedGlobal + " of the same file not loaded"})
 		}
+		clear(out.rules[len(kept):])
 		out.rules = kept
 	}
 	return nil
+}
+
+// at returns the n-th token after the current one, reading it if needed.
+func (fp *fileParser) at(n int) (token, error) {
+	for len(fp.toks) <= fp.pos+n {
+		t, err := fp.lex.scan()
+		if err != nil {
+			return token{}, err
+		}
+		fp.toks = append(fp.toks, t)
+	}
+	return fp.toks[fp.pos+n], nil
+}
+
+// drop forgets the tokens before the current one.
+func (fp *fileParser) drop() {
+	n := copy(fp.toks, fp.toks[fp.pos:])
+	fp.toks, fp.pos = fp.toks[:n], 0
 }
 
 // include reads another file into this namespace, as YARA does: its path
@@ -81,6 +115,7 @@ func (fp *fileParser) include(line int, name string) error {
 	if !filepath.IsAbs(name) {
 		name = filepath.Join(filepath.Dir(fp.file), name)
 	}
+	name = filepath.Clean(name)
 	if len(fp.including) >= maxIncludeDepth {
 		return fmt.Errorf("line %d: includes nested too deeply", line)
 	}
@@ -89,20 +124,20 @@ func (fp *fileParser) include(line int, name string) error {
 			return fmt.Errorf("line %d: %s includes itself", line, name)
 		}
 	}
+	if fp.included[name] {
+		return nil
+	}
+	fp.included[name] = true
 	src, err := fp.read(name)
 	if err != nil {
 		return fmt.Errorf("line %d: %w", line, err)
 	}
-	toks, err := lex(string(src))
-	if err != nil {
-		return fmt.Errorf("%s: %w", name, err)
-	}
-	file, saved, pos := fp.file, fp.toks, fp.pos
-	fp.file, fp.toks, fp.pos = name, toks, 0
+	file, lex, toks, pos := fp.file, fp.lex, fp.toks, fp.pos
+	fp.file, fp.lex, fp.toks, fp.pos = name, newLexer(string(src)), nil, 0
 	fp.including = append(fp.including, name)
 	err = fp.parse()
 	fp.including = fp.including[:len(fp.including)-1]
-	fp.file, fp.toks, fp.pos = file, saved, pos
+	fp.file, fp.lex, fp.toks, fp.pos = file, lex, toks, pos
 	if err != nil && !strings.HasPrefix(err.Error(), name+": ") {
 		err = fmt.Errorf("%s: %w", name, err)
 	}
@@ -111,21 +146,26 @@ func (fp *fileParser) include(line int, name string) error {
 
 func (fp *fileParser) parse() error {
 	for {
-		t := fp.toks[fp.pos]
+		fp.drop()
+		t, err := fp.at(0)
+		if err != nil {
+			return err
+		}
 		switch {
 		case t.kind == tEOF:
 			return nil
-		case t.is(tIdent, "import"):
-			if fp.toks[fp.pos+1].kind != tText {
-				return fmt.Errorf("line %d: import without a module name", t.line)
-			}
-			fp.pos += 2
-		case t.is(tIdent, "include"):
-			if fp.toks[fp.pos+1].kind != tText {
-				return fmt.Errorf("line %d: include without a file name", t.line)
-			}
-			if err := fp.include(t.line, fp.toks[fp.pos+1].text); err != nil {
+		case t.is(tIdent, "import"), t.is(tIdent, "include"):
+			arg, err := fp.at(1)
+			if err != nil {
 				return err
+			}
+			if arg.kind != tText {
+				return fmt.Errorf("line %d: %s without a name", t.line, t.text)
+			}
+			if t.text == "include" {
+				if err := fp.include(t.line, arg.text); err != nil {
+					return err
+				}
 			}
 			fp.pos += 2
 		case t.is(tIdent, "private"), t.is(tIdent, "global"), t.is(tIdent, "rule"):
@@ -142,8 +182,15 @@ func (fp *fileParser) parse() error {
 // only an error that leaves the rest of the file unreadable is returned.
 func (fp *fileParser) rule() error {
 	r := &Rule{File: fp.file, Meta: map[string]string{}, ns: fp.ns}
-	for {
-		t := fp.toks[fp.pos]
+	t, err := fp.at(0)
+	// advance moves to the next token.
+	advance := func() {
+		if err == nil {
+			fp.pos++
+			t, err = fp.at(0)
+		}
+	}
+	for ; err == nil; advance() {
 		if t.is(tIdent, "private") {
 			r.private = true
 		} else if t.is(tIdent, "global") {
@@ -151,35 +198,44 @@ func (fp *fileParser) rule() error {
 		} else {
 			break
 		}
-		fp.pos++
 	}
-	if !fp.toks[fp.pos].is(tIdent, "rule") {
-		return fmt.Errorf("line %d: expected rule, found %s", fp.toks[fp.pos].line, fp.toks[fp.pos])
+	if err != nil {
+		return err
 	}
-	line := fp.toks[fp.pos].line
-	fp.pos++
-	name := fp.toks[fp.pos]
-	if name.kind != tIdent || keywords[name.text] || name.text[0] >= '0' && name.text[0] <= '9' {
-		return fmt.Errorf("line %d: invalid rule name %s", name.line, name)
+	if !t.is(tIdent, "rule") {
+		return fmt.Errorf("line %d: expected rule, found %s", t.line, t)
 	}
-	r.Name = name.text
-	fp.pos++
-	if fp.toks[fp.pos].is(tPunct, ":") {
-		fp.pos++
-		for fp.toks[fp.pos].kind == tIdent {
-			r.Tags = append(r.Tags, fp.toks[fp.pos].text)
-			fp.pos++
+	line := t.line
+	if advance(); err != nil {
+		return err
+	}
+	if t.kind != tIdent || keywords[t.text] || t.text[0] >= '0' && t.text[0] <= '9' {
+		return fmt.Errorf("line %d: invalid rule name %s", t.line, t)
+	}
+	// Cloned, as everything that is kept: a piece of the source would keep
+	// the whole file in memory.
+	r.Name = strings.Clone(t.text)
+	if advance(); err == nil && t.is(tPunct, ":") {
+		for advance(); err == nil && t.kind == tIdent; advance() {
+			r.Tags = append(r.Tags, strings.Clone(t.text))
 		}
 	}
-	if !fp.toks[fp.pos].is(tPunct, "{") {
-		return fmt.Errorf("line %d: expected { after rule %s", fp.toks[fp.pos].line, r.Name)
+	if err != nil {
+		return err
+	}
+	if !t.is(tPunct, "{") {
+		return fmt.Errorf("line %d: expected { after rule %s", t.line, r.Name)
 	}
 	start := fp.pos + 1
-	depth := 0
-	for ; ; fp.pos++ {
-		t := fp.toks[fp.pos]
+	for depth := 0; ; advance() {
+		if err != nil {
+			return err
+		}
 		if t.kind == tEOF {
 			return fmt.Errorf("line %d: rule %s is not closed", line, r.Name)
+		}
+		if fp.pos-start > maxRuleTokens {
+			return fmt.Errorf("line %d: rule %s is too long", line, r.Name)
 		}
 		if t.is(tPunct, "{") {
 			depth++
@@ -189,8 +245,10 @@ func (fp *fileParser) rule() error {
 			}
 		}
 	}
-	body := append(fp.toks[start:fp.pos:fp.pos], token{kind: tEOF, line: fp.toks[fp.pos].line})
+	// The closing brace becomes the end of the body.
+	fp.toks[fp.pos] = token{kind: tEOF, line: t.line}
 	fp.pos++
+	body := fp.toks[start:fp.pos]
 
 	if _, dup := fp.rules[r.Name]; dup {
 		fp.skip(r.Name, "a rule with the same name comes before it in the file")
@@ -246,6 +304,16 @@ type bodyParser struct {
 	rule     *Rule
 	patterns map[string]*pattern
 	anon     int
+	// depth and operators are counted against maxDepth and maxOperators.
+	depth, operators int
+}
+
+// nest counts a level of nesting; the caller undoes it with bp.depth--.
+func (bp *bodyParser) nest() error {
+	if bp.depth++; bp.depth > maxDepth {
+		return unsupported("condition nested more than %d levels deep", maxDepth)
+	}
+	return nil
 }
 
 func (bp *bodyParser) peek() token { return bp.toks[bp.pos] }
@@ -299,8 +367,8 @@ func (bp *bodyParser) parse() error {
 			default:
 				return fmt.Errorf("line %d: invalid value of meta %s", v.line, key)
 			}
-			if _, ok := bp.rule.Meta[key]; !ok {
-				bp.rule.Meta[key] = val
+			if _, ok := bp.rule.Meta[key]; !ok && usedMeta[key] {
+				bp.rule.Meta[strings.Clone(key)] = strings.Clone(val)
 			}
 		}
 	}
@@ -326,11 +394,15 @@ func (bp *bodyParser) parse() error {
 	return nil
 }
 
+// usedMeta are the meta values that findings show or use; the others
+// (author, hashes, references) would only take memory.
+var usedMeta = map[string]bool{"description": true, "severity": true, "score": true}
+
 var supportedModifiers = map[string]bool{"nocase": true, "wide": true, "ascii": true, "fullword": true, "private": true}
 
 func (bp *bodyParser) stringDef() error {
 	idTok := bp.next()
-	id := idTok.text
+	id := strings.Clone(idTok.text)
 	if strings.HasSuffix(id, "*") {
 		return fmt.Errorf("line %d: invalid string name %s", idTok.line, id)
 	}
@@ -388,18 +460,30 @@ func (bp *bodyParser) logic(op string, sub func() (expr, error)) (expr, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !bp.peek().is(tIdent, op) {
+		return l, nil
+	}
+	// A list and not a tree: lists of legitimate files are conditions with
+	// thousands of "or".
+	e := logicExpr{and: op == "and", xs: []expr{l}}
 	for bp.peek().is(tIdent, op) {
 		bp.next()
-		r, err := sub()
+		x, err := sub()
 		if err != nil {
 			return nil, err
 		}
-		l = logicExpr{and: op == "and", l: l, r: r}
+		e.xs = append(e.xs, x)
 	}
-	return l, nil
+	return e, nil
 }
 
 func (bp *bodyParser) not() (expr, error) {
+	// Every nested condition goes through here, every nested number
+	// through unary.
+	defer func() { bp.depth-- }()
+	if err := bp.nest(); err != nil {
+		return nil, err
+	}
 	if bp.peek().is(tIdent, "not") {
 		bp.next()
 		x, err := bp.not()
@@ -456,6 +540,9 @@ func (bp *bodyParser) binary(level int) (expr, error) {
 			return l, nil
 		}
 		bp.next()
+		if bp.operators++; bp.operators > maxOperators {
+			return nil, unsupported("condition with more than %d arithmetic operators", maxOperators)
+		}
 		r, err := bp.binary(level + 1)
 		if err != nil {
 			return nil, err
@@ -465,6 +552,10 @@ func (bp *bodyParser) binary(level int) (expr, error) {
 }
 
 func (bp *bodyParser) unary() (expr, error) {
+	defer func() { bp.depth-- }()
+	if err := bp.nest(); err != nil {
+		return nil, err
+	}
 	if bp.peek().is(tPunct, "-") {
 		bp.next()
 		x, err := bp.unary()
@@ -599,6 +690,9 @@ func (bp *bodyParser) primary() (expr, error) {
 			break
 		}
 		if r, ok := bp.fp.rules[t.text]; ok {
+			if bp.rule.references = max(bp.rule.references, r.references+1); bp.rule.references > maxReferences {
+				return nil, unsupported("more than %d rules that use one another", maxReferences)
+			}
 			return ruleExpr{r}, nil
 		}
 		if reason, ok := bp.fp.skipped[t.text]; ok {

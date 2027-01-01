@@ -55,7 +55,8 @@ func atomHash(w uint32) uint32 { return (w * 2654435761) >> (32 - 24) }
 // index numbers the strings of every rule and builds the filter.
 func (rs *Rules) index() {
 	f := &atomFilter{bits: make([]uint64, filterBits/64), atoms: map[uint32][]atomEntry{}}
-	for _, r := range rs.rules {
+	for i, r := range rs.rules {
+		r.idx = i
 		for _, p := range r.patterns {
 			p.idx = f.n
 			f.n++
@@ -152,19 +153,11 @@ func (p *pattern) atoms() []atomEntry {
 
 // hexLiteral is the longest run of fixed bytes outside alternatives.
 func (p *pattern) hexLiteral() []byte {
-	var best, cur []byte
+	var best []byte
 	for _, t := range p.hex {
-		if t.kind == hByte && t.mask == 0xff && !t.not {
-			cur = append(cur, t.val)
-			continue
+		if len(t.lit) > len(best) {
+			best = t.lit
 		}
-		if len(cur) > len(best) {
-			best = cur
-		}
-		cur = nil
-	}
-	if len(cur) > len(best) {
-		best = cur
 	}
 	return best
 }
@@ -197,5 +190,6 @@ func bestAtom(lit []byte) ([]byte, int) {
 			best, bestScore = i, score
 		}
 	}
-	return lower[best:min(best+maxAtomLen, len(lower))], best
+	// A copy, not to keep the whole string in memory.
+	return bytes.Clone(lower[best:min(best+maxAtomLen, len(lower))]), best
 }

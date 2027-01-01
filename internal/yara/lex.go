@@ -13,6 +13,7 @@ package yara
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -65,30 +66,30 @@ type lexer struct {
 	src  string
 	pos  int
 	line int
-	toks []token
+	prev token
 }
 
-// lex splits a rule file into tokens. Hex strings and regular expressions
-// are recognised by what precedes them: "=" (a string definition) or
-// "matches".
-func lex(src string) ([]token, error) {
-	l := &lexer{src: src, line: 1}
-	for {
-		if err := l.skipSpace(); err != nil {
-			return nil, err
-		}
-		if l.pos >= len(l.src) {
-			l.toks = append(l.toks, token{kind: tEOF, line: l.line})
-			return l.toks, nil
-		}
-		line := l.line
-		t, err := l.next()
-		if err != nil {
-			return nil, fmt.Errorf("line %d: %w", line, err)
-		}
-		t.line = line
-		l.toks = append(l.toks, t)
+func newLexer(src string) *lexer { return &lexer{src: src, line: 1} }
+
+// scan returns the next token of a rule file, tEOF at its end. Tokens are
+// read as they are needed: those of a whole rule set would take more memory
+// than its rules. Hex strings and regular expressions are recognised by
+// what precedes them: "=" (a string definition) or "matches".
+func (l *lexer) scan() (token, error) {
+	if err := l.skipSpace(); err != nil {
+		return token{}, err
 	}
+	if l.pos >= len(l.src) {
+		return token{kind: tEOF, line: l.line}, nil
+	}
+	line := l.line
+	t, err := l.next()
+	if err != nil {
+		return token{}, fmt.Errorf("line %d: %w", line, err)
+	}
+	t.line = line
+	l.prev = t
+	return t, nil
 }
 
 func (l *lexer) skipSpace() error {
@@ -118,13 +119,6 @@ func (l *lexer) skipSpace() error {
 	return nil
 }
 
-func (l *lexer) prev() token {
-	if len(l.toks) == 0 {
-		return token{}
-	}
-	return l.toks[len(l.toks)-1]
-}
-
 func isIdentByte(c byte) bool {
 	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
@@ -139,11 +133,11 @@ func (l *lexer) ident() string {
 
 func (l *lexer) next() (token, error) {
 	c := l.src[l.pos]
-	afterEquals := l.prev().is(tPunct, "=")
+	afterEquals := l.prev.is(tPunct, "=")
 	switch {
 	case c == '{' && afterEquals:
 		return l.hex()
-	case c == '/' && (afterEquals || l.prev().is(tIdent, "matches")):
+	case c == '/' && (afterEquals || l.prev.is(tIdent, "matches")):
 		return l.regex()
 	case c == '"':
 		return l.text()
@@ -207,7 +201,7 @@ func (l *lexer) number() (token, error) {
 		}
 	}
 	n, err := strconv.ParseInt(digits, base, 64)
-	if err != nil {
+	if err != nil || n > math.MaxInt64/mult {
 		return token{}, fmt.Errorf("invalid number %q", l.src[start:l.pos])
 	}
 	if base == 10 && mult == 1 && l.pos+1 < len(l.src) && l.src[l.pos] == '.' && l.src[l.pos+1] >= '0' && l.src[l.pos+1] <= '9' {

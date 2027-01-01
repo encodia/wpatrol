@@ -39,7 +39,7 @@ func (e constExpr) eval(*scan) value { return e.v }
 
 type filesizeExpr struct{}
 
-func (filesizeExpr) eval(s *scan) value { return value{n: s.size} }
+func (filesizeExpr) eval(s *scan) value { return value{n: s.Size} }
 
 type notExpr struct{ x expr }
 
@@ -51,17 +51,19 @@ func (e notExpr) eval(s *scan) value {
 	return boolValue(v.n == 0)
 }
 
+// logicExpr is "a and b and ..." or "a or b or ...".
 type logicExpr struct {
-	and  bool
-	l, r expr
+	and bool
+	xs  []expr
 }
 
 func (e logicExpr) eval(s *scan) value {
-	l := e.l.eval(s).truthy()
-	if e.and != l {
-		return boolValue(l)
+	for _, x := range e.xs {
+		if x.eval(s).truthy() != e.and {
+			return boolValue(!e.and)
+		}
 	}
-	return boolValue(e.r.eval(s).truthy())
+	return boolValue(e.and)
 }
 
 type binExpr struct {
@@ -155,7 +157,7 @@ func (e stringExpr) eval(s *scan) value {
 			return value{}
 		}
 		for _, m := range ms {
-			if int64(m.off) == at.n {
+			if s.offset(m.off) == at.n {
 				return value{n: 1}
 			}
 		}
@@ -166,7 +168,7 @@ func (e stringExpr) eval(s *scan) value {
 			return value{}
 		}
 		for _, m := range ms {
-			if int64(m.off) >= lo.n && int64(m.off) <= hi.n {
+			if off := s.offset(m.off); off >= lo.n && off <= hi.n {
 				return value{n: 1}
 			}
 		}
@@ -196,7 +198,7 @@ func (e offsetExpr) eval(s *scan) value {
 	if e.length {
 		return value{n: int64(m.length)}
 	}
-	return value{n: int64(m.off)}
+	return value{n: s.offset(m.off)}
 }
 
 // ofExpr is "any of them", "2 of ($a*)", "all of ($a, $b)", "none of them".
@@ -253,10 +255,13 @@ type readExpr struct {
 
 func (e readExpr) eval(s *scan) value {
 	o := e.off.eval(s)
-	if o.undef || o.n < 0 || o.n+int64(e.size) > int64(len(s.data)) {
+	if o.undef {
 		return undefined
 	}
-	b := s.data[o.n : o.n+int64(e.size)]
+	b, ok := s.bytesAt(o.n, int64(e.size))
+	if !ok {
+		return undefined
+	}
 	var u uint64
 	switch e.size {
 	case 1:
@@ -289,13 +294,13 @@ func (e readExpr) eval(s *scan) value {
 
 type ruleExpr struct{ r *Rule }
 
-func (e ruleExpr) eval(s *scan) value { return boolValue(s.result(e.r)) }
+func (e ruleExpr) eval(s *scan) value { return boolValue(s.condition(e.r)) }
 
 var hashFuncs = map[string]func() hash.Hash{"md5": md5.New, "sha1": sha1.New, "sha256": sha256.New}
 
 // hashExpr compares the digest of part of the file with a value. A range
-// outside the data read (large files are read only at the edges) is
-// undefined, so the comparison is false.
+// outside the data read (see File) is undefined, so the comparison is
+// false.
 type hashExpr struct {
 	algo      string
 	off, size expr
@@ -305,14 +310,18 @@ type hashExpr struct {
 
 func (e hashExpr) eval(s *scan) value {
 	off, size := e.off.eval(s), e.size.eval(s)
-	if off.undef || size.undef || off.n < 0 || size.n < 0 || off.n+size.n > int64(len(s.data)) {
+	if off.undef || size.undef {
+		return value{}
+	}
+	data, ok := s.bytesAt(off.n, size.n)
+	if !ok {
 		return value{}
 	}
 	key := fmt.Sprintf("%s %d %d", e.algo, off.n, size.n)
 	sum, ok := s.hashes[key]
 	if !ok {
 		h := hashFuncs[e.algo]()
-		h.Write(s.data[off.n : off.n+size.n])
+		h.Write(data)
 		sum = hex.EncodeToString(h.Sum(nil))
 		if s.hashes == nil {
 			s.hashes = map[string]string{}

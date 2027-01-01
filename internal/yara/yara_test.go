@@ -21,7 +21,15 @@ func mustParse(t *testing.T, src string) *Rules {
 
 // matched returns the name of the first rule that matches data, or "".
 func matched(rs *Rules, data string) string {
-	if i := rs.Match([]byte(data), int64(len(data))); i >= 0 {
+	return matchedFile(rs, File{Data: []byte(data), Size: int64(len(data))})
+}
+
+func matchedFile(rs *Rules, f File) string {
+	i, err := rs.Match(f)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	if i >= 0 {
 		return rs.Rule(i).Name
 	}
 	return ""
@@ -428,8 +436,8 @@ func TestLoad(t *testing.T) {
 	if got := matched(rs, "eval"); got != "" {
 		t.Errorf("disabled rule matched: %s", got)
 	}
-	i := rs.Match([]byte("c99"), 3)
-	if i < 0 || !strings.HasSuffix(rs.Rule(i).File, "more.YARA") {
+	i, err := rs.Match(File{Data: []byte("c99"), Size: 3})
+	if err != nil || i < 0 || !strings.HasSuffix(rs.Rule(i).File, "more.YARA") {
 		t.Errorf("rule of the second file: %d", i)
 	}
 	d1 := rs.Digest()

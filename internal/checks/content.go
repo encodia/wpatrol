@@ -64,15 +64,29 @@ func (c *ContentMalware) cacheVersion() string {
 	return cacheVersion + "+rules-" + c.rules.Digest()
 }
 
-// matchRules returns the cache result of the first rule matching data.
-func (c *ContentMalware) matchRules(data []byte, size int64) string {
+// runRules is replaced in tests.
+var runRules = (*yara.Rules).Match
+
+// matchRules returns the cache result of the first rule matching data, as
+// read by readHeadTail from a file of size bytes.
+func (c *ContentMalware) matchRules(data []byte, size int64) (string, error) {
 	if c.rules == nil {
-		return ""
+		return "", nil
 	}
-	if i := c.rules.Match(data, size); i >= 0 {
-		return rulePrefix + strconv.Itoa(i)
+	i, err := runRules(c.rules, ruleFile(data, size))
+	if err != nil || i < 0 {
+		return "", err
 	}
-	return ""
+	return rulePrefix + strconv.Itoa(i), nil
+}
+
+// ruleFile describes to the rules what readHeadTail read.
+func ruleFile(data []byte, size int64) yara.File {
+	f := yara.File{Data: data, Size: size}
+	if size > maxWholeFile {
+		f.Head, f.Tail = edgeBytes, edgeBytes+1
+	}
+	return f
 }
 
 // describe returns the severity and message of a cached result.
@@ -93,13 +107,23 @@ func (c *ContentMalware) describe(result string) (findings.Severity, string) {
 }
 
 // ruleSeverity is the severity a rule declares in its meta section
-// (severity = "critical"...), high otherwise: external rules are less
-// precise than the built-in signatures.
+// (severity = "critical"...), or the one its score stands for: 0-100, as in
+// the rules of YARA Forge and signature-base. It is high for the others:
+// external rules are less precise than the built-in signatures.
 func ruleSeverity(r *yara.Rule) findings.Severity {
 	if s, err := findings.ParseSeverity(r.Meta["severity"]); err == nil && s != findings.Info {
 		return s
 	}
-	return findings.High
+	score, err := strconv.Atoi(r.Meta["score"])
+	switch {
+	case err != nil || score < 0 || score > 100:
+		return findings.High
+	case score >= 80:
+		return findings.Critical
+	case score >= 60:
+		return findings.High
+	}
+	return findings.Medium
 }
 
 func ruleMessage(r *yara.Rule) string {
@@ -168,6 +192,9 @@ func (c *ContentMalware) Run(ctx context.Context, site discovery.Site) ([]findin
 	var (
 		hits       []findings.Finding
 		unreadable int
+		// Files on which the rules failed, and why the first did.
+		ruleFailures int
+		ruleFailure  string
 	)
 	visit := func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -215,7 +242,13 @@ func (c *ContentMalware) Run(ctx context.Context, site discovery.Site) ([]findin
 				result = matchPHPFile(data)
 			}
 			if result == "" && name != ".htaccess" {
-				result = c.matchRules(data, info.Size())
+				if result, err = c.matchRules(data, info.Size()); err != nil {
+					// Not cached: the next scan tries again.
+					if ruleFailures++; ruleFailures == 1 {
+						ruleFailure = path + ": " + err.Error()
+					}
+					return nil
+				}
 			}
 			cache.put(path, key, result)
 		}
@@ -245,6 +278,9 @@ func (c *ContentMalware) Run(ctx context.Context, site discovery.Site) ([]findin
 	var problems []string
 	if unreadable > 0 {
 		problems = append(problems, fmt.Sprintf("%d files or directories could not be read", unreadable))
+	}
+	if ruleFailures > 0 {
+		problems = append(problems, fmt.Sprintf("%d files checked only with the built-in signatures, the malware rules failed (%s)", ruleFailures, ruleFailure))
 	}
 	if c.rulesErr != nil {
 		problems = append(problems, "malware rules not loaded, only the built-in signatures were checked: "+c.rulesErr.Error())

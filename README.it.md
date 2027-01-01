@@ -386,7 +386,7 @@ sudo wpatrol scan --severity critical
 | `content-malware` | Firme di malware noti in temi, plugin, mu-plugins e negli altri file PHP di `wp-content` (esclusa `uploads`, che ha il suo controllo): WP-VCD, codice decodificato ed eseguito con `eval`, comandi presi dalla richiesta ed eseguiti, web shell (WSO, b374k, c99…), nomi di funzione nascosti con escape esadecimali, `include` di percorsi offuscati, `.htaccess` a lista bianca | critical |
 | | JavaScript iniettato nei file `.js` e `.php` di temi e plugin: NDSW/NDSJ, indirizzi nascosti come codici di carattere (Balada Injector), `<script` in base64, `eval(atob(…))`, skimmer di carte di credito | critical |
 | | Codice offuscato aggiunto in fondo a uno script, script caricati da un indirizzo IP, spam SEO (link nascosti verso farmacie e casinò, spam di scommesse "slot gacor", contenuti mostrati solo a Googlebot) | high (critical il cloaking per Googlebot) |
-| | Corrispondenze con le regole YARA configurate in `malware_rules` (vedi [Regole YARA esterne](#regole-yara-esterne)) | high, o la gravità della regola |
+| | Corrispondenze con le regole YARA configurate in `malware_rules` (vedi [Regole YARA esterne](#regole-yara-esterne)) | la gravità o lo score della regola, oppure high |
 | `plugin-integrity` | File di plugin e temi pubblicati su wordpress.org diversi dalla release ufficiale della versione installata | critical per i PHP, high per i JavaScript |
 | | File PHP aggiunti a plugin e temi di wordpress.org | high |
 | | Plugin e temi premium o sviluppati da voi, e mu-plugins: file PHP cambiati o aggiunti senza una nuova versione o un nuovo deploy | high (medium per i JavaScript) |
@@ -463,9 +463,10 @@ malware_rules:
 - **wpatrol non include regole e non ne scarica.** Le raccolte le scegli tu, ne verifichi la licenza (alcune vietano l'uso commerciale, altre sono GPL) e le tieni aggiornate, per esempio con un cron che scarica le nuove release. La cache dei risultati si rinnova da sola ogni volta che i file delle regole cambiano.
 - **Il motore è di wpatrol, in Go**: il binario resta statico, senza libyara e senza `yara` sul server. Implementa la parte di YARA usata dalle regole per PHP e JavaScript: stringhe di testo (`nocase`, `wide`, `ascii`, `fullword`, `private`), stringhe esadecimali con wildcard, salti e alternative, espressioni regolari, `and`/`or`/`not`, conteggi (`#a`), posizioni (`@a[i]`, `!a[i]`, `at`, `in`), `any`/`all`/`none`/`N of`, `filesize`, `uint16(…)` e simili, aritmetica, riferimenti ad altre regole, regole `global` e `private`, `include`, e `hash.md5`/`sha1`/`sha256` (usati dagli elenchi di file legittimi).
 - **Le regole che chiedono altro vengono saltate, non ignorate in silenzio**: moduli come `pe` e `math`, cicli `for`, i modificatori `xor` e `base64`, espressioni regolari con backreference o lookaround (RE2, il motore di Go, non li ha) o con byte sopra `\x7f`, `\b` nelle espressioni `wide`. Sono funzioni che servono soprattutto alle regole per eseguibili e documenti Windows. La scansione dice quante regole sono state saltate; `wpatrol config check` le elenca con il motivo.
-- Le regole vengono cercate nei file `.php` e `.js` che `content-malware` legge, dopo le firme integrate. Una corrispondenza è **high**, a meno che la regola dichiari un'altra gravità nella sezione meta (`severity = "critical"`). Il messaggio riporta la regola, il suo file e la sua `description`.
+- Le regole vengono cercate nei file `.php` e `.js` che `content-malware` legge, dopo le firme integrate. La gravità è quella che la regola dichiara nella sezione meta (`severity = "critical"`), oppure deriva dal suo `score`, come nelle regole di YARA Forge e signature-base: critical da 80, high da 60, medium sotto. È **high** per le regole che non hanno né l'una né l'altro. Il messaggio riporta la regola, il suo file e la sua `description`.
 - Un percorso configurato che non si riesce a leggere non blocca le scansioni: le firme integrate vengono cercate lo stesso e `content-malware` risulta non controllato per intero su ogni sito.
-- I file più grandi di 2 MB vengono letti solo all'inizio e alla fine (vedi sopra): `filesize` è la dimensione reale, ma l'hash dell'intero file non si può calcolare e risulta falso.
+- I file più grandi di 2 MB vengono letti solo all'inizio e alla fine (vedi sopra): `filesize` e le posizioni sono quelle del file reale, ma una condizione sulla parte non letta, come l'hash dell'intero file, risulta falsa.
+- **wpatrol si fida il meno possibile dei file delle regole**, perché li scrivono altri. Le cartelle e gli `include` portano solo a file `.yar` e `.yara` dentro `paths`, anche passando per link simbolici. Quando wpatrol gira come root, rifiuta i file e le cartelle di regole che non appartengono a root o che il gruppo o altri possono scrivere: un job che li aggiorna deve girare come root, o passarne a root la proprietà. Un file malformato è un errore che `content-malware` riporta, e una regola annidata o concatenata oltre ogni uso reale viene saltata.
 
 **Falsi positivi.** Le regole generiche (codice "sospetto", offuscamento) segnalano molti plugin legittimi. Prima di usare una raccolta, provala su una cartella di plugin e temi diffusi: ogni corrispondenza fa fallire il test.
 
@@ -473,16 +474,19 @@ malware_rules:
 WPATROL_CORPUS=/percorso/plugin WPATROL_RULES=/etc/wpatrol/rules go test ./internal/checks -run Corpus -v
 ```
 
-Su WordPress 7.1 con 12 plugin diffusi e un tema (WooCommerce, Elementor, Yoast SEO, Jetpack, Contact Form 7, Akismet, WPForms, UpdraftPlus, All in One SEO, LiteSpeed Cache, Classic Editor, Astra: 21.836 file `.php` e `.js`, 337 MB), a novembre 2026, su un Apple M4:
+Su WordPress 7.2 con 11 plugin diffusi (WooCommerce, Elementor, Yoast SEO, Jetpack, Contact Form 7, Akismet, WPForms, UpdraftPlus, All in One SEO, LiteSpeed Cache, Classic Editor: 21.856 file `.php` e `.js`), a gennaio 2027. Tempo e picco di memoria sono quelli della prima scansione completa, su 2 core di un Apple M4:
 
-| Raccolta | Regole caricate | Saltate | File segnalati | Prima scansione |
-|---|---|---|---|---|
-| [YARA Forge](https://github.com/YARAHQ/yara-forge) core | 4.787 | 290 | 0 | 31 s |
-| [signature-base](https://github.com/Neo23x0/signature-base) `thor-webshells.yar` | 624 | 0 | 0 | 3 s |
-| signature-base `gen_webshells.yar` | 39 | 20 | 0 | 9 s |
-| [php-malware-finder](https://github.com/jvoisin/php-malware-finder) `php.yar` | 10 | 0 | 174 | 54 s |
+| Raccolta | Regole caricate | Saltate | File segnalati | Prima scansione | Memoria |
+|---|---|---|---|---|---|
+| nessuna | | | 0 | 3 s | 34 MB |
+| [YARA Forge](https://github.com/YARAHQ/yara-forge) core | 4.795 | 292 | 0 | 16 s | 106 MB |
+| [signature-base](https://github.com/Neo23x0/signature-base) `thor-webshells.yar` | 624 | 0 | 0 | 5 s | 45 MB |
+| signature-base `gen_webshells.yar` | 39 | 20 | 0 | 8 s | 43 MB |
+| [php-malware-finder](https://github.com/jvoisin/php-malware-finder) `php.yar` | 10 | 0 | 168 | 41 s | 38 MB |
 
-Le regole di php-malware-finder sono generiche per scelta (`ObfuscatedPhp` da sola segnala 125 file): con wpatrol diventano falsi positivi a ogni scansione. Le scansioni successive leggono solo i file cambiati, come per le firme integrate.
+Le regole di php-malware-finder sono generiche per scelta (`ObfuscatedPhp` da sola segnala 116 file): con wpatrol diventano falsi positivi a ogni scansione.
+
+Le scansioni successive leggono solo i file cambiati, come per le firme integrate. Ma **ogni modifica ai file delle regole scarta i risultati di tutti i siti**, e la scansione successiva ne rilegge tutti i file: su un server con molti siti, dove la scansione pianificata è limitata a mezza CPU, conviene aggiornare le regole ogni settimana e non ogni giorno.
 
 ### Integrità di plugin e temi
 

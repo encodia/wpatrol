@@ -4,18 +4,19 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"sort"
-	"strings"
 )
 
-// maxRuleFile bounds the size of a rule file (YARA Forge's largest set is
-// a few MB).
-const maxRuleFile = 64 << 20
+const (
+	// maxRuleFile bounds the size of a rule file (YARA Forge's core set is
+	// 8 MB), maxRuleBytes that of all of them.
+	maxRuleFile  = 64 << 20
+	maxRuleBytes = 256 << 20
+)
 
 // Rule is a loaded rule.
 type Rule struct {
@@ -24,7 +25,8 @@ type Rule struct {
 	// have the same name.
 	File string
 	Tags []string
-	// Meta holds the meta section, numbers and booleans as text.
+	// Meta holds the values of the meta section in usedMeta, numbers and
+	// booleans as text.
 	Meta map[string]string
 
 	private, global bool
@@ -32,8 +34,12 @@ type Rule struct {
 	// reported.
 	disabled bool
 	patterns []*pattern
-	cond     expr
-	ns       *namespace
+	// references is the length of the longest chain of rules it uses.
+	references int
+	// idx is the position of the rule in its set.
+	idx  int
+	cond expr
+	ns   *namespace
 }
 
 // namespace holds the global rules of a file: every rule of the file
@@ -93,42 +99,85 @@ func (rs *Rules) Rule(i int) *Rule {
 	return rs.rules[i]
 }
 
-// Match returns the index of the first rule that matches data (the content
-// of a file of size bytes; data may be only part of it), or -1.
-func (rs *Rules) Match(data []byte, size int64) int {
-	s := &scan{data: data, size: size, matches: map[*pattern][]match{}, results: map[*Rule]bool{}}
-	if rs.filter != nil {
-		s.cand = rs.filter.find(s.lowered())
+// File is the content rules are matched on. Of a large file it may hold
+// only the beginning and the end: then Data[:Head] is the beginning and
+// Data[Tail:] the end, and what conditions say about offsets in the part
+// not read is undefined.
+type File struct {
+	Data []byte
+	// Size is the size of the whole file.
+	Size int64
+	// Head and Tail are 0 when Data is the whole file.
+	Head, Tail int
+}
+
+// offset returns the offset in the file of Data[i].
+func (f *File) offset(i int) int64 {
+	if f.Tail > 0 && i >= f.Tail {
+		return f.Size - int64(len(f.Data)-i)
 	}
+	return int64(i)
+}
+
+// bytesAt returns the n bytes at an offset of the file, false when they
+// were not all read. off and n come from the rules and can be any number:
+// they are compared without adding them, which could overflow.
+func (f *File) bytesAt(off, n int64) ([]byte, bool) {
+	part := f.Data
+	if f.Tail > 0 {
+		part = f.Data[:f.Head]
+		if start := f.offset(f.Tail); off >= start {
+			part, off = f.Data[f.Tail:], off-start
+		}
+	}
+	if off < 0 || n < 0 || off > int64(len(part)) || n > int64(len(part))-off {
+		return nil, false
+	}
+	return part[off : off+n], true
+}
+
+// Match returns the index of the first rule that matches a file, or -1. A
+// bug of this package that makes a rule panic is returned as an error: it
+// must cost the result of one file, not the scan.
+func (rs *Rules) Match(f File) (index int, err error) {
+	current := "the strings of the rules"
+	defer func() {
+		if p := recover(); p != nil {
+			index, err = -1, fmt.Errorf("internal error matching %s: %v", current, p)
+		}
+	}()
+	s := &scan{File: f, matches: map[*pattern][]match{}, conds: make([]answer, len(rs.rules)), exist: make([]answer, rs.filter.n)}
+	s.cand = rs.filter.find(s.lowered())
 	for i, r := range rs.rules {
 		if r.private || r.disabled {
 			continue
 		}
-		if s.result(r) {
-			return i
+		current = "rule " + r.Name
+		if s.condition(r) && s.globals(r.ns) {
+			return i, nil
 		}
 	}
-	return -1
+	return -1, nil
 }
 
-func (s *scan) result(r *Rule) bool {
-	if v, ok := s.results[r]; ok {
-		return v
+// condition evaluates the condition of a rule alone, which is what other
+// rules refer to.
+func (s *scan) condition(r *Rule) bool {
+	a := &s.conds[r.idx]
+	if *a == unknown {
+		*a = answerOf(r.cond.eval(s).truthy())
 	}
-	// A rule that refers to itself through globals is false while it is
-	// being evaluated.
-	s.results[r] = false
-	ok := r.cond.eval(s).truthy()
-	if ok && !r.global {
-		for _, g := range r.ns.globals {
-			if !s.result(g) {
-				ok = false
-				break
-			}
+	return *a == yes
+}
+
+// globals reports whether every global rule of a file matches.
+func (s *scan) globals(ns *namespace) bool {
+	for _, g := range ns.globals {
+		if !s.condition(g) {
+			return false
 		}
 	}
-	s.results[r] = ok
-	return ok
+	return true
 }
 
 // Parse reads the rules of one file; name identifies it in Skipped.
@@ -146,14 +195,26 @@ func Parse(name string, src []byte) (*Rules, error) {
 // Load reads rule files and directories (their .yar and .yara files, at
 // any depth). Rules whose name matches one of the disable patterns
 // (path.Match syntax: "SUSP_*") are loaded but never reported.
+//
+// Rule sets are written by others, and wpatrol reads them as root. So
+// directories and include only lead to .yar and .yara files under paths,
+// and root does not accept files that other users can change.
 func Load(paths, disable []string) (*Rules, error) {
 	rs := &Rules{}
 	h := sha256.New()
+	src, err := newSource(paths)
+	if err != nil {
+		return nil, err
+	}
+	total := 0
 	// read is also used for included files, which count in the digest.
 	read := func(f string) ([]byte, error) {
-		src, err := readLimited(f)
+		src, err := src.read(f)
 		if err != nil {
 			return nil, err
+		}
+		if total += len(src); total > maxRuleBytes {
+			return nil, fmt.Errorf("more than %d MB of rules", maxRuleBytes>>20)
 		}
 		rs.Files++
 		sum := sha256.Sum256(src)
@@ -213,13 +274,17 @@ func ruleFiles(p string) ([]string, error) {
 	if !info.IsDir() {
 		return []string{p}, nil
 	}
+	// WalkDir does not follow p when it is a symbolic link.
+	dir, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return nil, err
+	}
 	var files []string
-	err = filepath.WalkDir(p, func(f string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(dir, func(f string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		ext := strings.ToLower(filepath.Ext(f))
-		if !d.IsDir() && (ext == ".yar" || ext == ".yara") {
+		if !d.IsDir() && isRuleFile(f) {
 			files = append(files, f)
 		}
 		return nil
@@ -232,20 +297,4 @@ func ruleFiles(p string) ([]string, error) {
 	}
 	sort.Strings(files)
 	return files, nil
-}
-
-func readLimited(name string) ([]byte, error) {
-	f, err := os.Open(name)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxRuleFile+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > maxRuleFile {
-		return nil, fmt.Errorf("%s: larger than %d MB", name, maxRuleFile>>20)
-	}
-	return data, nil
 }

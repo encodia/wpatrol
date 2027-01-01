@@ -11,6 +11,8 @@ func FuzzParse(f *testing.F) {
 		`private rule p { condition: uint16(0) == 0x3f3c } global rule g { condition: true } rule r : t { meta: a = "b" condition: p and not g or #a > 1 }`,
 		`rule a { strings: $a = "a" condition: $a at 0 and $a in (0..10) and @a[1] + !a[1] < 5 }`,
 		`import "pe" rule a { condition: pe.x }`, `rule a { condition: for any i in (1..2): (true) }`,
+		`rule a { strings: $h = { 68 [9223372036854775807] ?? } condition: $h or uint16(9223372036854775807) == 1 }`,
+		`import "hash" rule a { condition: hash.md5(9223372036854775800, 100) == "x" or uint32(filesize - 4) == 0 }`,
 		"", "rule", "rule a {", `"`, "/*", "{", "$a = {",
 	} {
 		f.Add(s)
@@ -18,7 +20,13 @@ func FuzzParse(f *testing.F) {
 	f.Fuzz(func(t *testing.T, src string) {
 		rs, err := Parse("fuzz.yar", []byte(src))
 		if err == nil {
-			rs.Match([]byte("<?php eval(base64_decode('x')); AB\x00C"), 32)
+			data := []byte("<?php eval(base64_decode('x')); AB\x00C")
+			for _, file := range []File{{Data: data, Size: int64(len(data))}, {Data: data, Size: 5000, Head: 10, Tail: 11}} {
+				// Match turns panics into errors.
+				if _, err := rs.Match(file); err != nil {
+					t.Fatal(err)
+				}
+			}
 		}
 	})
 }
@@ -43,6 +51,8 @@ func FuzzMatch(f *testing.F) {
 		f.Add([]byte(s))
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
-		rs.Match(data, int64(len(data)))
+		if _, err := rs.Match(File{Data: data, Size: int64(len(data))}); err != nil {
+			t.Fatal(err)
+		}
 	})
 }
