@@ -189,3 +189,18 @@ func TestSyslog(t *testing.T) {
 		}
 	}
 }
+
+// A deployment changes the release of a site: no event for its problems.
+func TestBuildAcrossDeployments(t *testing.T) {
+	st := &State{Problems: map[string]Problem{}}
+	at := func(release string) findings.Finding {
+		site := "/srv/app/releases/" + release + "/public"
+		return findings.Finding{Severity: findings.Critical, Check: "sensitive-files", Site: site, Path: site + "/.env", Message: "env"}
+	}
+	now := time.Date(2026, 12, 3, 5, 0, 0, 0, time.UTC)
+	run := Run{Server: "web-01", Version: "1.0.0", Start: now, End: now}
+	Build(st, report([]findings.Finding{at("160")}, nil), run)
+	if got := kinds(Build(st, report([]findings.Finding{at("161")}, nil), run)); got != "scan" {
+		t.Errorf("after a deployment: %s", got)
+	}
+}

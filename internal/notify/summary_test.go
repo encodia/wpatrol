@@ -193,3 +193,50 @@ func TestLevelInMessages(t *testing.T) {
 		t.Error("email of findings without the level")
 	}
 }
+
+func TestUpdateNotices(t *testing.T) {
+	cases := []struct {
+		u    Update
+		want []string
+	}{
+		{Update{Installed: "v0.12.2", Latest: "v0.12.3", Done: true}, []string{"updated from v0.12.2 to v0.12.3", "self-update --rollback"}},
+		{Update{Installed: "v0.12.2", Latest: "v0.12.3", Failed: "v0.12.3 does not accept the configuration"}, []string{"automatic update to wpatrol v0.12.3 failed", "does not accept the configuration", "sudo wpatrol self-update"}},
+		{Update{Installed: "v0.12.2", Latest: "v1.0.0", Manual: "patch"}, []string{"v1.0.0 available", "update.auto: patch", "release notes"}},
+	}
+	for _, c := range cases {
+		m := Message{Server: "web-01", Version: "v0.12.2", Update: &c.u}
+		texts := map[string]string{
+			"email":    m.Headline() + "\n" + emailBody(m),
+			"discord":  Discord{}.payloads(m)[0].Content + "\n" + Discord{}.payloads(m)[0].Embeds[0].Description,
+			"slack":    Slack{}.payloads(m)[0].Text + "\n" + Slack{}.payloads(m)[0].Attachments[0].Blocks[0].Text.Text,
+			"telegram": telegramTexts(m)[0],
+		}
+		for channel, text := range texts {
+			for _, want := range c.want {
+				if !strings.Contains(text, want) {
+					t.Errorf("%s: %+v lacks %q:\n%s", channel, c.u, want, text)
+				}
+			}
+		}
+	}
+}
+
+// With automatic updates, a release the update job will install is not
+// announced as available; one it will not install says why.
+func TestUpdateNoticeWithAutoUpdate(t *testing.T) {
+	saved := version.Version
+	version.Version = "v0.12.2"
+	defer func() { version.Version = saved }()
+	cfg := summaryConfig(t, "off")
+	cfg.Update.Auto = "patch"
+	rec := &recorder{}
+	if _, err := Report(context.Background(), cfg, checks.Report{}, []Notifier{rec}, RunInfo{Latest: "v0.12.3"}); err != nil || len(rec.msgs) != 0 {
+		t.Fatalf("a patch release is left to the update job, got %+v (%v)", rec.msgs, err)
+	}
+	if _, err := Report(context.Background(), cfg, checks.Report{}, []Notifier{rec}, RunInfo{Latest: "v0.13.0"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.msgs) != 1 || rec.msgs[0].Update == nil || rec.msgs[0].Update.Manual != "patch" {
+		t.Errorf("expected a notice for a manual update, got %+v", rec.msgs)
+	}
+}

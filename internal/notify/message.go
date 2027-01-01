@@ -1,4 +1,4 @@
-// Package notify sends scan results to Discord and by email.
+// Package notify sends scan results to Discord, Slack, Telegram and by email.
 package notify
 
 import (
@@ -27,12 +27,32 @@ type Message struct {
 	Summary *Summary
 	// Update, when set, makes this a "new version available" notice.
 	Update *Update
+	// ReportCommand shows the full results of the scan on the server,
+	// when they were saved: messages only have room for part of them.
+	ReportCommand string
 }
 
-// Update describes an available wpatrol release.
+// fullReport is the command that shows on the server what a message has no
+// room for.
+func (m Message) fullReport() string {
+	if m.ReportCommand != "" {
+		return m.ReportCommand
+	}
+	return "wpatrol scan"
+}
+
+// Update describes a wpatrol release: available, installed by the update
+// job, or whose automatic installation failed.
 type Update struct {
 	Installed string
 	Latest    string
+	// Done: the update job installed Latest over Installed.
+	Done bool
+	// Failed is why the update job could not install Latest.
+	Failed string
+	// Manual is the update policy that does not cover Latest ("patch",
+	// "minor"): it must be installed by hand. "" when updates are off.
+	Manual string
 }
 
 // Summary is the periodic status report of a server.
@@ -141,12 +161,19 @@ func countSummary(fs []findings.Finding) string {
 	return strings.Join(parts, ", ")
 }
 
-// Headline is a one-line summary used as email subject and Discord title.
+// Headline is a one-line summary used as email subject and as the text of
+// chat messages.
 func (m Message) Headline() string {
 	if m.Test {
 		return fmt.Sprintf("%s: test notification", m.Server)
 	}
 	if u := m.Update; u != nil {
+		switch {
+		case u.Done:
+			return fmt.Sprintf("%s: wpatrol updated from %s to %s", m.Server, u.Installed, u.Latest)
+		case u.Failed != "":
+			return fmt.Sprintf("%s: automatic update to wpatrol %s failed", m.Server, u.Latest)
+		}
 		return fmt.Sprintf("%s: wpatrol %s available (installed %s)", m.Server, u.Latest, u.Installed)
 	}
 	if s := m.Summary; s != nil {

@@ -8,7 +8,7 @@
 
 **English** · [Italiano](README.it.md)
 
-**A security patrol for every WordPress site on your server.** One static binary finds every WordPress installation on a Linux server and checks them every day from the outside, for malware, modified files, new administrators and anything an attacker could download. When something new turns up, you get an alert by email or Discord.
+**A security patrol for every WordPress site on your server.** One static binary finds every WordPress installation on a Linux server and checks them every day from the outside, for malware, modified files, new administrators and anything an attacker could download. When something new turns up, you get an alert by email, Discord, Slack or Telegram.
 
 <p align="center">
   <img src="docs/images/scan.svg" alt="wpatrol scan output: a compromised site with a modified core file, PHP hidden in uploads and a new administrator; another site with a downloadable copy of wp-config.php, a database dump and a .git directory in the web root" width="880">
@@ -20,7 +20,7 @@
 
 - **It watches from outside the site.** Security plugins run inside WordPress, so a compromised site can switch them off or fool them. wpatrol never runs the code of the sites: it reads their files as text and their database read-only (see [Principles](#principles)).
 - **Every site on the server, nothing to set up per site.** Classic installations, Bedrock, Radicle and RunCloud apps are found by themselves, and a new site is checked from the next scan.
-- **It tells you what is new.** Every problem is notified once, the alert says when it is resolved, and a weekly summary per server confirms that wpatrol is still running.
+- **It tells you what is new.** Every problem is notified once, the alert says when it is resolved, a weekly summary per server confirms that wpatrol is still running, and a [heartbeat](#heartbeat-dead-mans-switch) lets Uptime Kuma, healthchecks.io and similar monitors raise an alert when it stops.
 - **Few false positives.** Precise signatures of known malware instead of generic patterns: on 15 of the most popular plugins (about 24,000 PHP files) it reports nothing. [Levels](#levels), as in PHPStan, choose how much to see.
 - **Made to fit in.** JSON output, exit codes for scripts, and events for Wazuh and other SIEMs.
 - **Releases you can verify.** Signed with minisign, with build provenance and an SBOM; `self-update` refuses any release not signed with the wpatrol key.
@@ -42,7 +42,7 @@ The full list, with severities, is under [Checks](#checks).
 # 1. Install: verifies the release and schedules a daily scan
 curl -fsSL https://github.com/encodia/wpatrol/releases/latest/download/install.sh | sudo sh -s -- --timezone Europe/Rome
 
-# 2. Add a Discord webhook or an email account to /etc/wpatrol/config.yaml, then try it
+# 2. Add a Discord or Slack webhook, a Telegram bot or an email account to /etc/wpatrol/config.yaml, then try it
 sudo wpatrol notify test
 
 # 3. First scan
@@ -120,6 +120,71 @@ sudo wpatrol self-update --version v0.2.0
 
 Every update verifies the **minisign signature** of `checksums.txt` with the public key built into the binary, then the checksum of the binary. A release not signed with the wpatrol key is refused, even if someone managed to publish it in the right place. The replacement is atomic, and the previous version stays in `/usr/local/bin/wpatrol.prev`.
 
+#### Upgrading from an earlier version
+
+New settings always have a default, so an existing configuration keeps working without changes. What changes, and what you may want to set:
+
+| From | To | What to do |
+|---|---|---|
+| before 0.16.0 | 0.16.0 or later | Run `sudo wpatrol schedule install` once: the scan service can then write to `/var/log/wpatrol`, where reports are saved (and where the suggested events file is). Until then scheduled scans still run, but they cannot save reports and print `report: … read-only file system` in the journal. |
+| before 0.16.0 | 0.16.0 or later | **Reports of the scans are saved and kept for 90 days** (see [Full results of the scans](#full-results-of-the-scans)). To keep them for another period, or not at all, add `reports.max_age` to the configuration (below). |
+
+```yaml
+reports:
+  max_age: 365d    # default 90d; also 30d, 720h…; 0 saves no reports
+```
+
+`wpatrol config check` shows the settings in use, defaults included: the `reports:` line says where reports are kept, for how long, and whether that is the default.
+
+Automatic updates replace only the binary: what is done by `schedule install` has to be run by hand, once per server.
+
+#### Automatic updates
+
+A daily job can install new releases by itself. It is off by default; it is turned on in the configuration.
+
+**Turning them on**, once per server (without root, run the same commands without `sudo`; the configuration is then `~/.config/wpatrol/config.yaml`):
+
+1. Update by hand to a version that has automatic updates (v0.13.0 or later):
+   ```sh
+   sudo wpatrol self-update
+   ```
+2. Install the daily update job. The times of the scans already installed are kept:
+   ```sh
+   sudo wpatrol schedule install
+   ```
+3. Add to `/etc/wpatrol/config.yaml`:
+   ```yaml
+   update:
+     auto: patch   # off (default), patch, minor or all
+     delay: 2d     # only releases published at least this long ago (0, 12h, 2d…)
+   ```
+4. Check:
+   ```sh
+   sudo wpatrol config check
+   ```
+   It must show `auto update: patch, releases published at least 2d ago`, without warnings.
+
+Keep this order: a version without automatic updates refuses a configuration with `update`, so its scans would fail until it is updated.
+
+| `auto` | Installs by itself | Example |
+|---|---|---|
+| `off` | nothing (default) | |
+| `patch` | fixes of the installed version | 0.13.0 → 0.13.1 |
+| `minor` | new versions with the same first number; before 1.0 these may change the configuration or the behavior | 0.13 → 0.14, 1.2 → 1.3 |
+| `all` | every new version, major ones included | 1.4 → 2.0 |
+
+`patch` is the safe choice. Versions that `auto` does not cover are announced by the scans as available, saying that they must be installed by hand: read their notes, then `sudo wpatrol self-update`.
+
+**How it works**
+- **When.** The job runs once a day, between 03:00 and 04:59 server time, at a minute of its own for every server (`wpatrol schedule install` shows it; `systemctl list-timers wpatrol-update.timer` shows the next run). A release is installed at the first run after it has been published for `delay`: with `0`, within a day.
+- **What it checks.** The usual signature and checksum, then the new binary is tried on this server: it must start and accept the configuration (`config check`). If it does not, nothing is replaced and the failure is notified.
+- **What it notifies.** Every update ("updated from 0.13.0 to 0.13.1", with the command to go back) and every failure, once per release, on the channels of `notify`.
+- **Going back.** `sudo wpatrol self-update --rollback` restores the version replaced by the last update.
+- **Log.** `journalctl -u wpatrol-update` with systemd. `sudo wpatrol self-update --auto` runs the job now and says what it would do or did.
+- **Why a job of its own.** The scan cannot write the binary (read-only file system), so a scan influenced by a compromised site cannot replace it; the update job can write only the directory of the binary. A release whose scans fail can still be replaced by the next one.
+- `delay` gives time to notice a broken release, or a stolen signing key, before it reaches every server. Nothing happens while `auto` is `off`, so the job is always installed: turning updates on or off is a change of the configuration.
+- Without root, the job is a line of your crontab and updates `~/.local/bin/wpatrol`.
+
 **Verifying a release yourself.** Besides the minisign signature, every file of a release has a **provenance attestation**, which proves that it was built by the release workflow of this repository from the tagged commit, and every binary comes with a CycloneDX **SBOM** (`wpatrol_linux_amd64.cdx.json`) listing the modules compiled into it. The attestation is also published as a file of the release (`wpatrol.intoto.jsonl`):
 
 ```sh
@@ -135,25 +200,43 @@ sudo wpatrol schedule install --times 05:00,14:00 --timezone Europe/Rome
 sudo wpatrol schedule status    # next runs and result of the last one
 sudo wpatrol schedule remove
 journalctl -u wpatrol           # log of the scans (systemd)
+sudo wpatrol report             # full results of the last scan
 journalctl -u wpatrol-feed      # log of the feed updates
+journalctl -u wpatrol-update    # log of the automatic updates
 ```
 
-With systemd, `wpatrol.service` and `wpatrol.timer` are installed, plus `wpatrol-feed.service` and `wpatrol-feed.timer` for the hourly update of the vulnerability feed (see [Known vulnerabilities](#known-vulnerabilities)). Running `wpatrol schedule install` again without `--times` and `--timezone` keeps the times already installed. The scan service runs `wpatrol scan --notify`, doing its best not to disturb the sites:
-- lowest CPU and disk priority (`Nice=19`, idle I/O class), at most half a core (`CPUQuota=50%`) and 512 MB of memory;
-- read-only file system except `/var/lib/wpatrol`, no privileges beyond reading files;
+With systemd, `wpatrol.service` and `wpatrol.timer` are installed, plus `wpatrol-feed.service` and `wpatrol-feed.timer` for the hourly update of the vulnerability feed (see [Known vulnerabilities](#known-vulnerabilities)) and `wpatrol-update.service` and `wpatrol-update.timer` for the automatic updates, which do nothing unless `update.auto` is set (see [Automatic updates](#automatic-updates)). Running `wpatrol schedule install` again without `--times` and `--timezone` keeps the times already installed. The scan service runs `wpatrol scan --notify`, doing its best not to disturb the sites:
+- lowest CPU and disk priority (`Nice=19`, idle I/O class), at most half a core (`CPUQuota=50%`); above 384 MB of memory the kernel reclaims the cache of the files read, and 1 GB is the hard limit;
+- read-only file system except `/var/lib/wpatrol` (state) and `/var/log/wpatrol` (events, reports), plus the directories set elsewhere in the configuration for them; no privileges beyond reading files;
 - if the server was off at the scheduled time, the scan starts at the next boot.
 
 Exit code 1 (problems found) is not an error. Exit code 2 (checks that could not run, notifications not sent) marks the service as failed, visible with `systemctl --failed`.
+
+If `journalctl -u wpatrol` shows "killed by the OOM killer", the scan reached the memory limit of the service. What fills it is mostly the kernel's cache of the files read (`anon-rss` in the kernel message, wpatrol's own memory, stays small), on servers with very many files and especially after a reboot. The service now has `MemoryHigh=384M` and `MemoryMax=1G`; a schedule installed earlier, with `MemoryMax=512M` only, gets them with `sudo wpatrol schedule install`. Or the limit can be raised on that server only, with an override that installs and updates keep:
+
+```sh
+sudo mkdir -p /etc/systemd/system/wpatrol.service.d
+printf '[Service]\nMemoryMax=1536M\n' | sudo tee /etc/systemd/system/wpatrol.service.d/memory.conf
+sudo systemctl daemon-reload
+```
 
 Without systemd, `/etc/cron.d/wpatrol` is written, with the output sent to syslog. As a user, without root, the lines are added to your crontab between the comments `# BEGIN wpatrol` and `# END wpatrol`; the other lines of the crontab are not touched.
 
 **Time zones with cron.** cron does not handle time zones. If `--timezone` differs from the server's, wpatrol writes two lines for every time, one for standard time and one for daylight saving time. With the server in UTC, for example, 05:00 in Rome becomes 03:00 and 04:00. The scan started at the wrong hour exits at once without doing anything, so the scan always runs at the right time, also after the clocks change.
 
-**How heavy a scan is.** Measured with a warm disk cache:
-- a site with 302,400 files in `uploads` (1.3 GB): 2.2 seconds and 23 MB of memory;
-- 6 complete sites: 1.7 seconds.
+**How heavy a scan is.** Measured on 6 complete sites, one with 28,800 files in `uploads`, with a warm disk cache:
+- first scan: 2 seconds, 750 MB read;
+- next scans: 0.7 seconds, 7 MB read, 40 MB of memory.
 
-For every site the core files are read entirely (about 3,300 files, 100 MB) and only the first 1024 bytes of every file in `uploads`. On a real server with a cold cache, disk I/O is what counts most; the idle priority still gives way to the sites.
+The first scan reads the core files entirely (about 3,300 files, 100 MB per site) and the first 1024 bytes of every file in `uploads`; the next scans read only new or changed files. The *change time* of a file is set by the kernel whenever the file changes and cannot be faked with `touch`, so a modified file is always read again:
+- the MD5 of every core file is kept in `core-cache/` (one file per site) and compared with the size, modification time, change time and inode of the file;
+- for `uploads`, which can hold millions of files, only the start of the last complete check and the files found suspicious are kept in `uploads-state/` (a few hundred bytes per site): a file whose change time is earlier has not changed since then. Memory does not grow with the number of files. PHP files and `.htaccess` in `uploads` are always read. Reading less also means less of the kernel's file cache charged to the service, which is what fills its memory limit. On a real server with a cold cache, disk I/O is what counts most; the idle priority still gives way to the sites.
+
+`--timings` shows where the time goes: how long each check took, the slowest sites for each, and the slowest sites overall.
+
+```sh
+sudo wpatrol scan --timings
+```
 
 ### Uninstalling
 
@@ -178,7 +261,7 @@ What is removed:
 Without `--purge`, configuration and state stay on the server: wpatrol can be installed again later without configuring it again and without getting the notifications already sent once more.
 
 **Outside the server**, if the server must stop sending notifications:
-- on Discord, delete the webhook used only by that server (channel settings → Integrations → Webhooks);
+- on Discord, delete the webhook used only by that server (channel settings → Integrations → Webhooks); on Slack, remove its webhook from the Slack app (Incoming Webhooks); on Telegram, remove the bot from the chat, or revoke its token with @BotFather (`/revoke`) if it served only that server;
 - for Amazon SES with access keys, deactivate or delete the keys of the IAM user dedicated to that server;
 - if the server is gone, expect its weekly summary to stop arriving: that is normal.
 
@@ -216,6 +299,10 @@ sudo wpatrol scan --notify
 sudo wpatrol approve shop-example-com
 sudo wpatrol approve --all
 
+# Full results of the last scan, or of an earlier one, without scanning again
+sudo wpatrol report
+sudo wpatrol report --list
+
 # Administrators of every site
 sudo wpatrol admins list
 
@@ -235,7 +322,7 @@ When the output does not go to a terminal (systemd log, cron, pipe, file), wpatr
 | Code | Meaning |
 |---|---|
 | 0 | Scan completed, nothing to report |
-| 1 | Scan completed, problems reported at the chosen level |
+| 1 | Scan completed, problems reported at the chosen level (and severity, with `--severity`) |
 | 2 | No problem found but some checks could not run, notifications failed, or wpatrol failed |
 
 ### Levels
@@ -259,6 +346,12 @@ wpatrol scan --level 1      # only signs of an attack
 wpatrol scan --level max    # everything
 ```
 
+**Only some severities on screen.** `--severity` shows only the findings of a severity or higher, among those of the level: `--severity critical` only the critical ones, `--severity high` high and critical. It filters the output (text and JSON) and the exit code, not notifications and events; checks that could not run are always shown.
+
+```sh
+sudo wpatrol scan --severity critical
+```
+
 - **Categories.** Every finding has a category, which with the severity decides the level:
   - **compromise**: was the site attacked? (`core-integrity`, `uploads-php`, `content-malware`, `plugin-integrity`, `admin-users`, `database`);
   - **exposure**: can an attacker use it now? (`vulnerabilities`, `sensitive-files`, `permissions`, `hardening`, `http`, and from `outdated` WordPress without its security fixes and plugins closed for security);
@@ -266,7 +359,7 @@ wpatrol scan --level max    # everything
   - **maintenance**: the health of the site (`db-health`, active plugins missing on disk).
 
   The category is in the JSON output and in the events.
-- **The level is stated.** The first line of a scan names it ("Checked 12 site(s) at level 3"); notifications name it at the end, in the Discord footer and in the email signature.
+- **The level is stated.** The first line of a scan names it ("Checked 12 site(s) at level 3"); notifications name it at the end, in the footer of Discord, Slack and Telegram messages and in the email signature.
 - **Below the level.** The scan says how many findings are below the level and not shown; the periodic summary gives their number. Exit codes, notifications and the summary consider only the findings shown.
 - **Events.** Events for the SIEM always contain everything, whatever the level: filter there.
 - **Checks that could not run** are shown at every level: they are gaps in coverage, not problems of the site.
@@ -565,6 +658,7 @@ Everything in the web root can be downloaded from a browser, unless the web serv
 - **In `uploads`** archives are often uploaded on purpose to be downloaded (a catalog, a press kit), so only the formats of backup programs (`.wpress`, `.jpa`, `.daf`) and archives with backup-like names (`backup`, `dump`, `db`, `sql`, `public_html`, `httpdocs`…, or exactly `wordpress.zip`) are reported. The directories where plugins keep the archives they distribute are not considered: SatisPress packages (`satispress-*`) and the downloadable products of WooCommerce (`woocommerce_uploads`), Easy Digital Downloads (`edd`) and Download Monitor (`dlm_uploads`). `.sql` dumps are always reported, everywhere.
 - **Backup plugin directories** are protected with an `.htaccess`, which Apache reads and nginx ignores. On nginx the backups can be downloaded by anyone who guesses the name. The finding is low: shown from level 4. The best remedy is keeping backups on external storage (S3, Google Drive…) instead of on the server, or denying the directory in the web server configuration.
 - Compressed web assets (`style.css.gz`, `sitemap.xml.gz`) and templates (`.env.example`) are not reported.
+- A `.env` in a test directory of a plugin or theme (`tests/`, `testenv/`, `fixtures/`…) belongs to a library and is the same for every site, like `dependencies/colinmollenhour/credis/testenv/.env` of Redis Object Cache: low instead of critical. It holds no secret of the site, but the web server can still serve it.
 - A second WordPress installation in a subdirectory is checked as a site of its own.
 
 ### Optional HTTP checks
@@ -578,14 +672,14 @@ http:
   # probes: false
 ```
 
-For every site it makes about twenty requests at most, one at a time, all GET and none that changes anything. The address is the one of the main site (`home`, read from the database):
+For every site it makes about twenty requests at most, one at a time, all GET and none that changes anything. The address is the one of the main site, as WordPress uses it: `WP_HOME` when the configuration defines it (`wp-config.php`, or the `.env` of Bedrock and Radicle), otherwise `home` from the database:
 
 - **Files reported** by `sensitive-files` (dumps, archives, copies of the configuration, `.env`, one file of every backup directory) and by `hardening` (`debug.log`, `.git/HEAD`). Only the first 1024 bytes are downloaded. If the server serves them, the severity goes up one level, high at least, and the message says where they can be downloaded. If it denies them (403, 404, redirect, an HTML page instead of the file) it goes down to low: the file is still a copy to remove from the server. Copies of `wp-config.php` with the password are not requested.
 - **PHP in `uploads`:** a `.php` file that does not exist is requested (no file is created). If PHP-FPM answers (`File not found.`, `No input file specified`), the server passes the files of `uploads` to PHP too: a PHP file uploaded there would run. Medium. If the server checks that the file exists before passing it to PHP, the test says nothing and nothing is reported.
 - **Directory listing** on for `uploads/`: medium.
 - **XML-RPC** on and **user names** that can be listed through the REST API or `?author=1`: low. These probes are off by default and turned on with `probes: true`, because fail2ban filters and firewall plugins (WP fail2ban, Wordfence…) take them for an attack. They are also WordPress's default behavior: hygiene category, level 5.
 
-First of all wpatrol downloads the `style.css` of a theme and compares it with the file on disk. If they differ, the address does not serve this installation: the domain may point to another server, for example after a migration. Then nothing is lowered, and the site shows up among the checks that could not run. A site protected by a password (401) is skipped without findings.
+First of all wpatrol downloads the `style.css` of a theme and compares it with the file on disk. If they differ, the address does not serve this installation: the domain may point to another server, for example after a migration. Then nothing is lowered, and the site shows up among the checks that could not run. A site protected by a password (401) is skipped without findings. The message says what the server answered: a redirect from `http://` to the same address in `https://` means that the site is served in https while its address in WordPress (Settings → General) is still `http://`, to be updated.
 
 **fail2ban and firewalls.** The requests leave from the server wpatrol runs on. For the sites hosted on that server they come from its **public IP**, all from the same address within minutes. A fail2ban jail (`wordpress`, `nginx-botsearch`…) or a firewall plugin can ban the server's own address. There are two remedies:
 - add the server's addresses to `ignoreip` in `/etc/fail2ban/jail.local`, and to the allowed addresses of firewall plugins. Worth doing anyway, because WordPress makes requests to itself (WP-Cron, Site Health) from that address too:
@@ -623,11 +717,11 @@ ignore:
   - /home/acme/webapps/shop/wp-content/uploads/legacy/tool.php  # one file
 ```
 
-Patterns without a leading `/` match at any depth, and `**` stands for any number of directories. Ignored problems are neither shown nor notified, but the scan says how many there are.
+Patterns without a leading `/` match at any depth, and `**` stands for any number of directories. In sites deployed with Deployer or Capistrano, a path can be written through `<app>/current`, which does not change at every deployment. Ignored problems are neither shown nor notified, but the scan says how many there are.
 
 Notes:
 - **Truncated names.** `wp core download` of WP-CLI up to 2.12 extracts WordPress's `.tar.gz` with PHP's `PharData`, which reads only the first 100 characters of a name ([WordPress Trac #65320](https://core.trac.wordpress.org/ticket/65320)). Since WordPress 7, some files in `wp-includes/php-ai-client/` have longer paths: they end up on disk with a truncated name and the real file is missing. wpatrol reports them in a single finding, with the number of files and the fix: reinstall the core with `wp core update --force --version=<version>`, which uses the `.zip` and works with any WP-CLI, then delete the truncated copies (`wp core verify-checksums` lists them as "File should not exist"). The WP-CLI fix is so far only in the nightly build (`wp cli update --nightly`): until the release after 2.12, better not use `wp core download` for WordPress 7. Truncated copies left next to the real files are grouped in a low finding.
-- **Sites deployed with Deployer or Capistrano** (`<app>/releases/<n>` with the `<app>/current` link): only the release `current` points to is checked; the previous ones show up among the paths not checked. `deploy.php` (the Deployer recipe) and `cachetool.phar` in the root are reported as low.
+- **Sites deployed with Deployer or Capistrano** (`<app>/releases/<n>` with the `<app>/current` link): only the release `current` points to is checked; the previous ones show up among the paths not checked. The site is named after the application, not after the release number, and a deployment does not notify its open problems again: they are recognized through `<app>/current`. `deploy.php` (the Deployer recipe) and `cachetool.phar` in the root are reported as low.
 - **Allow-list `.htaccess`.** Some malware writes in every directory an `.htaccess` that denies every PHP file except a long list, mixing real WordPress names with its own (`gbb.php`, `zshop.php`, `wp-stylesheet.php`…). wpatrol recognizes it as critical and lists the allowed names that are not part of WordPress: they are the likely backdoors to look for.
 - **Groups of files.** The `.listing` files left by `wget` when a site is copied over FTP become a single low finding. `.htaccess` files in many subdirectories of the core become a single high finding, because it is the typical behavior of some malware that blocks every file except its own; one or two in `wp-admin`/`wp-includes` stay info.
 - **Modified `wp-config-sample.php`**: low, because WordPress never loads it; critical if it contains suspicious constructs.
@@ -688,11 +782,15 @@ The options, all optional:
 | `skip` | none | Checks not run on some sites: see [Excluding a check on some sites](#excluding-a-check-on-some-sites) |
 | `events.file` | none | Events file in JSON, one line per event, for Wazuh and other SIEMs: see [Events and Wazuh](#events-and-wazuh) |
 | `events.syslog` | `false` | Also send the events to syslog/journald |
+| `reports.dir` | `/var/log/wpatrol/reports` (`~/.local/state/wpatrol/reports` without root) | Where the full results of the scans are kept: see [Full results of the scans](#full-results-of-the-scans) |
+| `reports.max_age` | `90d` | How long they are kept, in days (`30d`) or hours (`720h`), at most `3650d`; `0` saves none |
 | `http.enabled` | `false` | Turns on the HTTP checks: see [Optional HTTP checks](#optional-http-checks) |
 | `http.connect_to` | the DNS address | Send the HTTP requests to this address (for example `127.0.0.1`, without port), keeping the site name for TLS and `Host` |
 | `http.probes` | `false` | Adds the XML-RPC and user enumeration probes, which fail2ban and firewall plugins take for an attack |
 | `malware_rules.paths` | none | YARA rule files or directories added to the malware signatures: see [External YARA rules](#external-yara-rules) |
 | `malware_rules.disable` | none | Names or patterns (`SUSP_*`) of rules never reported |
+| `update.auto` | `off` | Releases installed by the daily update job: `off`, `patch`, `minor`, `all` (see [Automatic updates](#automatic-updates)) |
+| `update.delay` | `2d` | How long a release must have been published before it is installed automatically |
 
 `wpatrol config example` prints the complete, commented file; `wpatrol config check` shows the settings in use, HTTP checks included.
 
@@ -701,8 +799,51 @@ The options, all optional:
 With `wpatrol scan --notify` problems are sent to the channels configured in `notify`:
 
 - **Discord**, through a webhook (`notify.discord.webhook_url`): one message with one embed per site, colored after the highest severity.
+- **Slack**, through an incoming webhook (`notify.slack.webhook_url`): one message with one attachment per site, colored the same way.
+- **Telegram**, through a bot (`notify.telegram`): the same content, with the emoji of the severity on every line.
 - **Email** over SMTP (`notify.email`) with STARTTLS (port 587), TLS (port 465) or in clear to a local relay. The message is plain text.
 - **Email through Amazon SES** (`notify.ses`), with the SES API instead of SMTP. Same content as the SMTP email.
+
+Messages have room limits (Discord, for example, 6,000 characters): when there are too many problems, the last lines of a site or the last sites are left out, and the message says to run `sudo wpatrol report` on the server, which shows the [full results](#full-results-of-the-scans) of that scan.
+
+### Slack
+
+Slack sends messages to a channel through an *incoming webhook* of a Slack app:
+
+1. on [api.slack.com/apps](https://api.slack.com/apps) create an app ("From scratch") in your workspace;
+2. in **Incoming Webhooks**, turn them on, then **Add New Webhook** and choose the channel;
+3. copy the webhook URL into the configuration and try it with `sudo wpatrol notify test`.
+
+```yaml
+notify:
+  slack:
+    webhook_url: https://hooks.slack.com/services/...
+```
+
+One app can have a webhook for every server, so that a server can be cut off by removing only its webhook. Text taken from the sites (messages, paths, site names) is escaped: it cannot mention `@channel` or users, nor become a link.
+
+### Telegram
+
+wpatrol writes to Telegram through a bot of yours, in a private chat, a group or a channel:
+
+1. in Telegram, write to [@BotFather](https://t.me/BotFather), send `/newbot` and choose a name: BotFather gives the **token** of the bot;
+2. add the bot to the group, or as an administrator to the channel; for a private chat, send it `/start`;
+3. find the **chat ID**: write a message in the group (or post in the channel), then on the server
+   ```sh
+   curl -s "https://api.telegram.org/bot<token>/getUpdates"
+   ```
+   and take the number after `"chat":{"id":` (negative for groups and channels). A public channel can be given as `@name` instead;
+4. put both in the configuration and try them with `sudo wpatrol notify test`.
+
+```yaml
+notify:
+  telegram:
+    bot_token: "123456789:AA..."
+    chat_id: "-1001234567890"
+    # thread_id: 42   # in a group with topics: the topic (message_thread_id in getUpdates)
+```
+
+Messages are in HTML, with the emoji of the severity on every line, as there are no colored boxes; long reports are split into up to five messages. Text taken from the sites is escaped, so it cannot become formatting or links. The token gives control of the bot: it never appears in errors, and the configuration with it must be readable by root only.
 
 ### Amazon SES
 
@@ -740,6 +881,34 @@ How it works:
 - **Nothing is lost if sending fails.** The state is saved only when every channel got the message, so the next run notifies the problems again.
 - **Level and threshold.** The problems shown at the chosen [level](#levels) are notified. `notify.min_severity` (default `info`, no further filter) can exclude the less serious among them too. With `notify.report_unchecked` (on by default), checks that could not run are notified as well.
 - **No false "resolved".** If a check fails on a site, for example because of a network error, the problems already notified for that check are not considered resolved.
+
+### Full results of the scans
+
+Every scan of the whole server, scheduled or by hand, saves its full results in `/var/log/wpatrol/reports/` (`~/.local/state/wpatrol/reports/` without root): every finding at every level, the checks that could not run, the paths not scanned. They are kept for **90 days** by default. `wpatrol report` shows them as `scan` would, without scanning again:
+
+```sh
+sudo wpatrol report                                 # the last scan
+sudo wpatrol report --list                          # the scans kept, with their findings
+sudo wpatrol report scan-2026-12-29T03-17-42        # an earlier scan
+sudo wpatrol report --level max --severity high     # filters, as for scan
+sudo wpatrol report --json
+```
+
+- One JSON file per scan, named after its start time, readable by root only (600, in a directory at 700): messages can contain logins and emails of administrators.
+- `reports.dir` and `reports.max_age` change where and for how long:
+
+  ```yaml
+  reports:
+    dir: /var/log/wpatrol/reports   # default
+    max_age: 90d                    # default; 30d, 365d, 720h…; 0 saves none
+  ```
+
+  Reports older than `max_age` are removed at the end of every scan. A report takes from a few kB to a few hundred kB, depending on the number of sites and findings: with 35 sites and about 500 findings, two scans a day for 90 days take a few tens of MB.
+- Partial scans (`--root`, `--exclude`, `--max-depth`) are not saved.
+- A report that cannot be written is shown as an error, but it does not change the exit code of the scan.
+- With systemd, the scan service can write to `/var/log/wpatrol` from 0.16.0 on: on servers where the schedule was installed earlier, run `sudo wpatrol schedule install` once. The same goes for a `reports.dir` or an events file set elsewhere: `schedule install` creates the directory and lets the service write there.
+
+Events record what changes from one scan to the next; reports are the whole picture of every scan.
 
 ### Events and Wazuh
 
@@ -799,7 +968,32 @@ To check the configuration:
 sudo wpatrol notify test    # sends a test message to every channel
 ```
 
-If the Discord webhook cannot be reached, its URL does not appear in errors, because it contains the access token.
+If a Discord or Slack webhook or the Telegram API cannot be reached, the URL does not appear in errors, because it contains the access token.
+
+### Heartbeat (dead man's switch)
+
+The summary tells you that wpatrol stopped only when you notice that it did not arrive. A **heartbeat** makes a monitor tell you, within hours: after every scheduled scan wpatrol requests a URL of the monitor, and when the requests stop (server down, timer broken, wpatrol failing) the monitor raises the alert.
+
+```yaml
+heartbeat:
+  url: https://kuma.example.com/api/push/TOKEN?status={status}&msg={message}&ping={duration_ms}
+  # fail_url: ...   # where to report a failed scan, if the monitor has a separate URL
+```
+
+- **When.** After every `scan --notify` of the whole server, as the scheduled scans are; not after scans with `--root`, `--exclude` or `--max-depth`. Set the period of the monitor a little above the time between scans (with scans at 05:00 and 14:00, 16 hours).
+- **Up or down.** Findings on the sites and checks that could not run are a scan that did its job: up. A scan that failed, notifications or events that could not be sent are down. A failure goes to `fail_url`; without it, to `url` if it holds `{status}`; otherwise nothing is sent and the monitor notices the missing heartbeat.
+- **Placeholders** in both URLs: `{status}` (`up` or `down`), `{message}` (for example "12 site(s), 3 finding(s)", or the error) and `{duration_ms}` (duration of the scan).
+- **Trying it.** `sudo wpatrol notify test` sends a heartbeat too; `wpatrol config check` shows where it goes.
+- The URL lets anyone report for this server: keep the configuration readable by root only. It never appears in errors.
+
+| Monitor | `url` | `fail_url` |
+|---|---|---|
+| Uptime Kuma (Push monitor) | `https://<kuma>/api/push/<token>?status={status}&msg={message}&ping={duration_ms}` | not needed |
+| healthchecks.io | `https://hc-ping.com/<uuid>` | `https://hc-ping.com/<uuid>/fail` |
+| Better Stack | the heartbeat URL it shows (`…/api/v1/heartbeat/<token>`) | the same URL followed by `/fail` |
+| Cronitor | `https://cronitor.link/p/<key>/<monitor>?state=complete` | `https://cronitor.link/p/<key>/<monitor>?state=fail` |
+
+Other services work the same way: copy the URL they give for the heartbeat.
 
 ## How installations are found
 
@@ -885,8 +1079,9 @@ internal/integrity/  official checksums of plugins and themes, references for pr
 internal/phpver/     version comparison as PHP's version_compare
 internal/findings/   findings (severity, category, levels) and checks that could not run
 internal/config/     reading and validation of the configuration file
-internal/notify/     Discord and email notifications, memory of what was sent
+internal/notify/     Discord, Slack, Telegram and email notifications, memory of what was sent
 internal/events/     JSON events for SIEMs
+internal/reports/    full results of the last scans, for wpatrol report
 internal/schedule/   systemd timers and cron for the daily scan
 internal/update/     self-update with minisign signature verification
 internal/version/    version, commit and build date
@@ -908,8 +1103,9 @@ wpatrol runs on your servers and sends data about the sites to nobody but you. I
 - **api.wordpress.org** and **downloads.wordpress.org**: checksums of the core, plugins and themes, release information. Requests contain only versions and public names (slugs) of core, plugins and themes;
 - **Wordfence Intelligence**, if you set the key: wpatrol downloads the whole feed and compares on the server, sending nothing about the sites;
 - **GitHub**: checking for and downloading new versions;
-- the **notification channels** you configure (Discord, your SMTP server, Amazon SES), which receive the problems found;
-- the **sites themselves**, only with the optional HTTP checks.
+- the **notification channels** you configure (Discord, Slack, Telegram, your SMTP server, Amazon SES), which receive the problems found;
+- the **sites themselves**, only with the optional HTTP checks;
+- the **heartbeat monitor**, if you configure one: it receives the status of the scan, the number of sites and findings and the duration, or the error.
 
 The state (notified problems, approved references with the logins and emails of administrators, caches) stays in the state directory of the server, readable by root only.
 

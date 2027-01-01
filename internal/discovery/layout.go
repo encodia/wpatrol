@@ -77,6 +77,11 @@ var genericDocroots = map[string]bool{
 }
 
 func siteName(dir string) string {
+	// A release of Deployer or Capistrano (<app>/releases/<n>) is named
+	// after the application, not after the release number.
+	if release, base, ok := releaseDir(dir); ok && release == filepath.Clean(dir) {
+		dir = base
+	}
 	name := filepath.Base(dir)
 	if genericDocroots[name] {
 		if parent := filepath.Base(filepath.Dir(dir)); parent != "/" && parent != "." {

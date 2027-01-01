@@ -52,6 +52,10 @@ func TestSensitiveFilesClassic(t *testing.T) {
 	write(t, p("dump.sql"), "-- MySQL dump 10.13")
 	write(t, p("backup-2026-11-01.tar.gz"), "\x1f\x8b archive")
 	write(t, p(".env"), "DB_PASSWORD=secret\n")
+	// The .env of a library's tests, as shipped by Redis Object Cache.
+	write(t, p("wp-content/plugins/redis-cache/dependencies/colinmollenhour/credis/testenv/.env"), "REDIS_PASSWORD=password-for-testing\n")
+	// Not a test directory of a plugin: still critical.
+	write(t, p("wp-content/tests/.env"), "DB_PASSWORD=secret\n")
 	write(t, p("wp-content/uploads/2026/11/site-backup.zip"), "PK zip")
 	write(t, p("wp-content/uploads/export.wpress"), "data")
 	write(t, p("wp-content/uploads/2026/11/wordpress.zip"), "PK") // the zipped site
@@ -93,6 +97,8 @@ func TestSensitiveFilesClassic(t *testing.T) {
 		p("dump.sql"):                 findings.High,
 		p("backup-2026-11-01.tar.gz"): findings.Medium,
 		p(".env"):                     findings.Critical,
+		p("wp-content/plugins/redis-cache/dependencies/colinmollenhour/credis/testenv/.env"): findings.Low,
+		p("wp-content/tests/.env"):                      findings.Critical,
 		p("wp-content/uploads/2026/11/site-backup.zip"): findings.Medium,
 		p("wp-content/uploads/export.wpress"):           findings.Medium,
 		p("wp-content/uploads/2026/11/wordpress.zip"):   findings.Medium,

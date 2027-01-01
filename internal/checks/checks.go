@@ -74,7 +74,7 @@ func Default(env *Env) []Check {
 	plugins.core = core // one download of the core checksums
 	list := []Check{
 		core,
-		UploadsPHP{},
+		NewUploadsPHP(env),
 		NewContentMalware(env),
 		plugins,
 		NewOutdated(env),
@@ -112,6 +112,21 @@ type Report struct {
 	// BelowLevel counts the findings it hides.
 	Level      int `json:"level,omitempty"`
 	BelowLevel int `json:"below_level,omitempty"`
+	// MinSeverity is the lowest severity shown by scan --severity ("":
+	// all), and BelowSeverity counts the findings it hides. Only the
+	// output of the scan is filtered: notifications and events are not.
+	MinSeverity   string `json:"min_severity,omitempty"`
+	BelowSeverity int    `json:"below_severity,omitempty"`
+	// Timings is how long each check took on each site (Site "": the
+	// preparation shared by every site), for scan --timings.
+	Timings []Timing `json:"-"`
+}
+
+// Timing is how long a check took on a site.
+type Timing struct {
+	Check    string
+	Site     string
+	Duration time.Duration
 }
 
 // Preparer is a check that needs something shared by all sites (a feed to
@@ -137,7 +152,10 @@ func RunWith(ctx context.Context, res discovery.Result, checks []Check, skips *S
 			u.UseSites(res.Sites)
 		}
 		if p, ok := c.(Preparer); ok && len(res.Sites) > 0 {
-			if err := p.Prepare(ctx); err != nil {
+			start := time.Now()
+			err := p.Prepare(ctx)
+			rep.Timings = append(rep.Timings, Timing{Check: c.ID(), Duration: time.Since(start)})
+			if err != nil {
 				rep.Errors = append(rep.Errors, findings.CheckError{Check: c.ID(), Message: err.Error()})
 				continue
 			}
@@ -153,11 +171,13 @@ func RunWith(ctx context.Context, res discovery.Result, checks []Check, skips *S
 			}
 			var fs []findings.Finding
 			var err error
+			start := time.Now()
 			if r, ok := c.(Reviewer); ok {
 				siteFindings, err = r.Review(ctx, site, siteFindings)
 			} else {
 				fs, err = c.Run(ctx, site)
 			}
+			rep.Timings = append(rep.Timings, Timing{Check: c.ID(), Site: site.WebRoot, Duration: time.Since(start)})
 			if err != nil {
 				rep.Errors = append(rep.Errors, findings.CheckError{Check: c.ID(), Site: site.WebRoot, Message: err.Error()})
 			}

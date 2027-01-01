@@ -184,6 +184,8 @@ func UserCronBlock(o Options) string {
 	}
 	b.WriteString("# Vulnerability feed, refreshed hourly at this server's minute (downloads at most once a day).\n")
 	fmt.Fprintf(&b, "%d * * * * %s%s %s >/dev/null 2>&1\n", o.FeedMinute, prefix, shellQuote(o.Binary), FeedCommand)
+	b.WriteString("# New releases allowed by update.auto, daily at this server's time (nothing happens while it is off).\n")
+	fmt.Fprintf(&b, "%d %d * * * %s%s %s >/dev/null 2>&1\n", o.UpdateMinute, o.UpdateHour, prefix, shellQuote(o.Binary), UpdateCommand)
 	b.WriteString(cronEnd + "\n")
 	return b.String()
 }

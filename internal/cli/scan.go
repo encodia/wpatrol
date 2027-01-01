@@ -18,6 +18,7 @@ import (
 	"github.com/encodia/wpatrol/internal/events"
 	"github.com/encodia/wpatrol/internal/findings"
 	"github.com/encodia/wpatrol/internal/notify"
+	"github.com/encodia/wpatrol/internal/reports"
 	"github.com/encodia/wpatrol/internal/schedule"
 	"github.com/encodia/wpatrol/internal/update"
 	"github.com/encodia/wpatrol/internal/version"
@@ -25,8 +26,8 @@ import (
 
 func newScanCmd() *cobra.Command {
 	var flags discoveryFlags
-	var sendNotifications, forceSummary bool
-	var scheduled, outputFile, level string
+	var sendNotifications, forceSummary, timings bool
+	var scheduled, outputFile, level, severity string
 	cmd := &cobra.Command{
 		Use:   "scan",
 		Short: "Scan the WordPress installations on this server",
@@ -73,8 +74,29 @@ func newScanCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			started := time.Now()
+			// The heartbeat of the scheduled scans: findings and checks that
+			// could not run are a scan that did its job; failure is set
+			// when wpatrol could not (see the end of this function).
+			var failure string
+			var rep checks.Report
+			if sendNotifications && cfg.Heartbeat != nil && partialScan(cmd) == "" {
+				defer func() {
+					var ee exitError
+					if err != nil && !errors.As(err, &ee) && failure == "" {
+						failure = err.Error()
+					}
+					sendHeartbeat(ctx, cmd, cfg, heartbeatResult(rep, failure, time.Since(started)))
+				}()
+			}
 			if sendNotifications && len(cfg.Channels()) == 0 {
 				return errors.New("--notify: no notification channel configured (see `wpatrol config example`)")
+			}
+			var minSeverity findings.Severity
+			if severity != "" {
+				if minSeverity, err = findings.ParseSeverity(severity); err != nil {
+					return fmt.Errorf("--severity: %w", err)
+				}
 			}
 			lvl := cfg.LevelNumber()
 			if cmd.Flags().Changed("level") {
@@ -82,7 +104,6 @@ func newScanCmd() *cobra.Command {
 					return err
 				}
 			}
-			started := time.Now()
 			eventsFailed := false
 			res, err := flags.find(cmd, cfg)
 			if err != nil {
@@ -97,7 +118,7 @@ func newScanCmd() *cobra.Command {
 			env.FeedInBackground = schedule.FeedJobInstalled("", config.UserMode())
 			env.MalwareRules, env.MalwareRulesErr = loadMalwareRules(cfg)
 			skips := checks.NewSkips(cfg.Skip)
-			rep := checks.RunWith(ctx, res, checks.Default(env), skips)
+			rep = checks.RunWith(ctx, res, checks.Default(env), skips)
 			checks.Ignore(&rep, checks.NormalizeIgnore(cfg.Ignore))
 
 			if cfg.Events.Enabled() {
@@ -108,31 +129,59 @@ func newScanCmd() *cobra.Command {
 					fmt.Fprintln(cmd.ErrOrStderr(), errOut.paint(ansiRed, "events not recorded: "+err.Error()))
 					fmt.Fprintln(cmd.ErrOrStderr(), errOut.dim("They will be recorded at the next run."))
 					eventsFailed = true
+					failure = "events not recorded"
+				}
+			}
+
+			// The full results, at every level, for wpatrol report: what
+			// notifications have no room for.
+			reportCmd := ""
+			if maxAge := cfg.ReportsMaxAge(); partialScan(cmd) == "" && maxAge > 0 {
+				saved := reports.Report{Server: cfg.ServerName, Version: version.Version, Start: started, End: time.Now(), Report: rep}
+				saved.Timings = nil
+				path, err := reports.Save(cfg.Reports.Dir, maxAge, saved)
+				if err != nil {
+					_, errOut := styles(cmd)
+					fmt.Fprintln(cmd.ErrOrStderr(), errOut.paint(ansiRed, "report: "+err.Error()))
+				}
+				if path != "" {
+					reportCmd = reportCommand()
 				}
 			}
 
 			// The level filters what is shown and notified; the events keep
 			// every finding, for the SIEM to filter.
 			checks.ApplyLevel(&rep, lvl)
+			// --severity filters only what is shown (and the exit code):
+			// notifications get every finding of the level.
+			shown := rep
+			if severity != "" {
+				shown = checks.WithSeverity(rep, minSeverity)
+			}
 			if flags.jsonOut {
-				if err := writeJSON(cmd.OutOrStdout(), rep); err != nil {
+				if err := writeJSON(cmd.OutOrStdout(), shown); err != nil {
 					return err
 				}
 			} else {
 				out, errOut := styles(cmd)
-				printReport(cmd.OutOrStdout(), out, rep)
+				printReport(cmd.OutOrStdout(), out, shown)
 				printSkipped(cmd.ErrOrStderr(), errOut, rep.Skipped)
 				printNotes(cmd, errOut, env, skips)
+			}
+			if timings {
+				_, errOut := styles(cmd)
+				printTimings(cmd.ErrOrStderr(), errOut, rep.Timings, time.Since(started))
 			}
 
 			if sendNotifications {
 				nres, err := notify.Report(ctx, cfg, rep, notify.FromConfig(cfg),
-					notify.RunInfo{Now: time.Now(), Latest: latestRelease(ctx, cfg), ForceSummary: forceSummary})
+					notify.RunInfo{Now: time.Now(), Latest: latestRelease(ctx, cfg), ForceSummary: forceSummary, ReportCommand: reportCmd})
 				_, errOut := styles(cmd)
 				printNotifyResult(cmd.ErrOrStderr(), errOut, nres)
 				if err != nil {
 					fmt.Fprintln(cmd.ErrOrStderr(), errOut.paint(ansiRed, "notification failed: "+err.Error()))
 					fmt.Fprintln(cmd.ErrOrStderr(), errOut.dim("The problems will be notified again at the next run."))
+					failure = "notification failed: " + err.Error()
 					return exitError{ExitError}
 				}
 			}
@@ -141,7 +190,7 @@ func newScanCmd() *cobra.Command {
 				return exitError{ExitError}
 			}
 			switch {
-			case len(rep.Findings) > 0:
+			case len(shown.Findings) > 0:
 				return exitError{ExitFindings}
 			case len(rep.Errors) > 0:
 				return exitError{ExitError}
@@ -153,6 +202,8 @@ func newScanCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&sendNotifications, "notify", false, "send new problems to the configured notification channels")
 	cmd.Flags().StringVar(&level, "level", "", "what to show and notify, from 1 (signs of an attack) to 5 or max (everything); default: the level of the configuration (3)")
 	cmd.Flags().BoolVar(&forceSummary, "summary", false, "with --notify, also send the status summary now")
+	cmd.Flags().BoolVar(&timings, "timings", false, "show how long each check took, in total and on the slowest sites")
+	cmd.Flags().StringVar(&severity, "severity", "", "show only findings of this severity or higher: critical, high, medium, low, info (notifications are not filtered)")
 	cmd.Flags().StringVar(&scheduled, schedule.ScheduledFlag, "", "run only at these times (set by cron entries)")
 	cmd.Flags().MarkHidden(schedule.ScheduledFlag)
 	cmd.Flags().StringVar(&outputFile, schedule.OutputFlag, "", "write the output to this file (set by the user's crontab)")
@@ -335,6 +386,9 @@ func printReport(w io.Writer, st style, rep checks.Report) {
 	}
 	if rep.BelowLevel > 0 {
 		fmt.Fprintln(w, st.dim(fmt.Sprintf("%d finding(s) below level %d not shown: use --level max to see them all.", rep.BelowLevel, rep.Level)))
+	}
+	if rep.BelowSeverity > 0 {
+		fmt.Fprintln(w, st.dim(fmt.Sprintf("%d finding(s) below severity %s not shown (--severity).", rep.BelowSeverity, rep.MinSeverity)))
 	}
 	if rep.Ignored > 0 {
 		fmt.Fprintln(w, st.dim(fmt.Sprintf("%d finding(s) not shown: they match the ignore patterns in the configuration.", rep.Ignored)))

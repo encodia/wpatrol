@@ -18,7 +18,7 @@ import (
 )
 
 func newSelfUpdateCmd() *cobra.Command {
-	var check, force, rollback bool
+	var check, force, rollback, auto bool
 	var target string
 	cmd := &cobra.Command{
 		Use:   "self-update",
@@ -38,6 +38,9 @@ func newSelfUpdateCmd() *cobra.Command {
 				return err
 			}
 
+			if auto {
+				return runAutoUpdate(cmd, bin)
+			}
 			if rollback {
 				if err := update.Rollback(bin); err != nil {
 					return err
@@ -94,6 +97,10 @@ func newSelfUpdateCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&force, "force", false, "reinstall even if the current version is up to date")
 	cmd.Flags().StringVar(&target, "version", "", "install a specific release, e.g. v0.2.0 (also older ones)")
 	cmd.Flags().BoolVar(&rollback, "rollback", false, "restore the version replaced by the last update")
+	cmd.Flags().BoolVar(&auto, "auto", false, "install what update.auto of the configuration allows, and notify it (run daily by the update job)")
+	for _, f := range []string{"check", "force", "version", "rollback"} {
+		cmd.MarkFlagsMutuallyExclusive("auto", f)
+	}
 	cmd.MarkFlagsMutuallyExclusive("check", "rollback")
 	cmd.MarkFlagsMutuallyExclusive("version", "rollback")
 	return cmd

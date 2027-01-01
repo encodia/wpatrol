@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/encodia/wpatrol/internal/checks"
+	"github.com/encodia/wpatrol/internal/findings"
 )
 
 // Event is one line of the events file.
@@ -164,14 +165,18 @@ func Build(st *State, rep checks.Report, run Run) []Event {
 		st.Problems[id] = p
 		out = append(out, p.event(base, true))
 	}
+	// Identities use sites and paths as they stay across deployments (see
+	// findings.Stable); events keep the real paths.
 	for _, f := range rep.Findings {
-		add(fingerprint("finding", f.Check, f.Site, f.Path, f.Message), Problem{
+		site, path := findings.Stable(f.Site, f.Path)
+		add(fingerprint("finding", f.Check, site, path, f.Message), Problem{
 			Severity: f.Severity.String(), Category: string(f.Category), Check: f.Check, Site: f.Site, SiteName: names[f.Site], Path: f.Path, Message: f.Message})
 	}
 	failed := map[[2]string]bool{}
 	for _, e := range rep.Errors {
-		failed[[2]string{e.Check, e.Site}] = true
-		add(fingerprint("error", e.Check, e.Site, e.Message), Problem{
+		site, _ := findings.Stable(e.Site, "")
+		failed[[2]string{e.Check, site}] = true
+		add(fingerprint("error", e.Check, site, e.Message), Problem{
 			Error: true, Check: e.Check, Site: e.Site, SiteName: names[e.Site], Message: e.Message})
 	}
 
@@ -182,7 +187,8 @@ func Build(st *State, rep checks.Report, run Run) []Event {
 	sort.Strings(ids)
 	for _, id := range ids {
 		p := st.Problems[id]
-		if seen[id] || (!p.Error && (failed[[2]string{p.Check, p.Site}] || failed[[2]string{p.Check, ""}])) {
+		site, _ := findings.Stable(p.Site, "")
+		if seen[id] || (!p.Error && (failed[[2]string{p.Check, site}] || failed[[2]string{p.Check, ""}])) {
 			continue
 		}
 		delete(st.Problems, id)

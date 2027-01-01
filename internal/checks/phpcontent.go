@@ -255,30 +255,6 @@ func stripStrings(src []byte) ([]byte, bool) {
 	return out.Bytes(), true
 }
 
-// archiveMagic identifies compressed or archive formats. Their content can
-// legitimately include PHP source (a plugin's .zip), and the web server never
-// executes them, so only a PHP tag at the very start would be suspicious.
-var archiveMagic = [][]byte{
-	[]byte("PK\x03\x04"), []byte("PK\x05\x06"), []byte("PK\x07\x08"), // zip
-	{0x1f, 0x8b},                       // gzip
-	[]byte("BZh"),                      // bzip2
-	{0xfd, '7', 'z', 'X', 'Z', 0x00},   // xz
-	{'7', 'z', 0xbc, 0xaf, 0x27, 0x1c}, // 7z
-	[]byte("Rar!\x1a\x07"),             // rar
-	{0x28, 0xb5, 0x2f, 0xfd},           // zstd
-	[]byte("%PDF-"),                    // pdf
-}
-
-func isArchive(head []byte) bool {
-	for _, m := range archiveMagic {
-		if bytes.HasPrefix(head, m) {
-			return true
-		}
-	}
-	// tar: "ustar" at offset 257.
-	return len(head) >= 262 && string(head[257:262]) == "ustar"
-}
-
 var reduxClass = regexp.MustCompile(`(?m)^\s*class\s+\w+\s+extends\s+\\?Redux_\w+`)
 
 // isReduxStub recognises the small classes that the Redux Framework writes

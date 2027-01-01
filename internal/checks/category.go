@@ -66,6 +66,22 @@ func categoryOf(f findings.Finding) findings.Category {
 	return findings.Compromise
 }
 
+// WithSeverity returns a copy of rep with only the findings of severity min
+// or higher, counting the others in BelowSeverity.
+func WithSeverity(rep Report, min findings.Severity) Report {
+	out := rep
+	out.MinSeverity = min.String()
+	out.Findings = nil
+	for _, f := range rep.Findings {
+		if f.Severity >= min {
+			out.Findings = append(out.Findings, f)
+		} else {
+			out.BelowSeverity++
+		}
+	}
+	return out
+}
+
 // ApplyLevel keeps the findings shown at a level and counts the others in
 // rep.BelowLevel.
 func ApplyLevel(rep *Report, level int) {

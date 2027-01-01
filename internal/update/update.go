@@ -93,6 +93,21 @@ func (u *Updater) Latest(ctx context.Context) (string, error) {
 	return rel.TagName, nil
 }
 
+// Published returns when a release was published, from the GitHub API.
+func (u *Updater) Published(ctx context.Context, tag string) (time.Time, error) {
+	body, err := u.get(ctx, u.APIBase+"/repos/"+u.Repository+"/releases/tags/"+tag, 1<<20)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("reading the date of %s: %w", tag, err)
+	}
+	var rel struct {
+		PublishedAt time.Time `json:"published_at"`
+	}
+	if err := json.Unmarshal(body, &rel); err != nil || rel.PublishedAt.IsZero() {
+		return time.Time{}, fmt.Errorf("reading the date of %s: unexpected response from GitHub", tag)
+	}
+	return rel.PublishedAt, nil
+}
+
 // latestFromRedirect reads the tag from the redirect GitHub sends for
 // /releases/latest (Location: .../releases/tag/<tag>).
 func (u *Updater) latestFromRedirect(ctx context.Context) (string, error) {
@@ -244,6 +259,12 @@ func PrevPath(binPath string) string { return binPath + ".prev" }
 // kept at PrevPath; the replacement itself is an atomic rename, so the
 // command is never missing or half-written.
 func Install(binPath string, data []byte) error {
+	return InstallChecked(binPath, data, nil)
+}
+
+// InstallChecked is Install, but first runs check on the new binary, in
+// place next to the old one: if check fails, nothing is replaced.
+func InstallChecked(binPath string, data []byte, check func(path string) error) error {
 	dir := filepath.Dir(binPath)
 	tmp, err := os.CreateTemp(dir, ".wpatrol-new-*")
 	if err != nil {
@@ -259,6 +280,11 @@ func Install(binPath string, data []byte) error {
 	}
 	if err := os.Chmod(tmp.Name(), 0o755); err != nil {
 		return err
+	}
+	if check != nil {
+		if err := check(tmp.Name()); err != nil {
+			return err
+		}
 	}
 
 	prev := PrevPath(binPath)

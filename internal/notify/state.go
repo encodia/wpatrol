@@ -101,25 +101,29 @@ func (c Changes) Empty() bool {
 func (s *State) Diff(current []findings.Finding, errs, failed []findings.CheckError, now time.Time) Changes {
 	var ch Changes
 	seen := map[string]bool{}
+	// Sites and paths as they stay across deployments (see findings.Stable).
 	for _, f := range current {
-		id := fingerprint("finding", f.Check, f.Site, f.Path, f.Message)
+		site, path := findings.Stable(f.Site, f.Path)
+		id := fingerprint("finding", f.Check, site, path, f.Message)
 		seen[id] = true
 		if _, ok := s.Notified[id]; !ok {
 			ch.New = append(ch.New, f)
-			s.Notified[id] = Entry{Check: f.Check, Site: f.Site, First: now}
+			s.Notified[id] = Entry{Check: f.Check, Site: site, First: now}
 		}
 	}
 	for _, e := range errs {
-		id := fingerprint("error", e.Check, e.Site, e.Message)
+		site, _ := findings.Stable(e.Site, "")
+		id := fingerprint("error", e.Check, site, e.Message)
 		seen[id] = true
 		if _, ok := s.Notified[id]; !ok {
 			ch.NewErrors = append(ch.NewErrors, e)
-			s.Notified[id] = Entry{Check: e.Check, Site: e.Site, First: now}
+			s.Notified[id] = Entry{Check: e.Check, Site: site, First: now}
 		}
 	}
 	incomplete := map[[2]string]bool{}
 	for _, e := range failed {
-		incomplete[[2]string{e.Check, e.Site}] = true
+		site, _ := findings.Stable(e.Site, "")
+		incomplete[[2]string{e.Check, site}] = true
 	}
 	for id, entry := range s.Notified {
 		// An error with no site means the check did not run anywhere.

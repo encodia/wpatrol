@@ -54,11 +54,12 @@ func TestInstallSystemd(t *testing.T) {
 	root := fakeRoot(t, true)
 	os.WriteFile(filepath.Join(root, cronFile), []byte("old"), 0o644)
 	var c calls
-	res, err := Install(Options{Times: []string{"05:00", "14:00"}, Timezone: "Europe/Rome", Binary: "/usr/local/bin/wpatrol", Root: root, FeedMinute: 7}, c.run)
+	res, err := Install(Options{Times: []string{"05:00", "14:00"}, Timezone: "Europe/Rome", Binary: "/usr/local/bin/wpatrol", Root: root, FeedMinute: 7,
+		UpdateHour: 4, UpdateMinute: 12}, c.run)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Backend != "systemd" || len(res.Files) != 4 {
+	if res.Backend != "systemd" || len(res.Files) != 6 {
 		t.Errorf("result = %+v", res)
 	}
 	timer, _ := os.ReadFile(filepath.Join(root, timerFile))
@@ -68,6 +69,9 @@ func TestInstallSystemd(t *testing.T) {
 		}
 	}
 	svc, _ := os.ReadFile(filepath.Join(root, serviceFile))
+	if !strings.Contains(string(svc), "MemoryHigh=384M\nMemoryMax=1G\n") {
+		t.Errorf("memory limits of the scan:\n%s", svc)
+	}
 	if !strings.Contains(string(svc), "ExecStart=/usr/local/bin/wpatrol scan --notify --color never") {
 		t.Errorf("unexpected service:\n%s", svc)
 	}
@@ -87,7 +91,21 @@ func TestInstallSystemd(t *testing.T) {
 	if !FeedJobInstalled(root, false) {
 		t.Error("the feed job should be installed")
 	}
-	if strings.Join(c, "; ") != "systemctl daemon-reload; systemctl enable --now wpatrol.timer wpatrol-feed.timer" {
+	// The update job may write the directory of the binary, and only it.
+	upd, _ := os.ReadFile(filepath.Join(root, updateTimerFile))
+	updSvc, _ := os.ReadFile(filepath.Join(root, updateServiceFile))
+	for _, want := range []string{"ExecStart=/usr/local/bin/wpatrol self-update --auto --color never", "ProtectSystem=strict", "ReadWritePaths=/usr/local/bin\n", "NoNewPrivileges=true"} {
+		if !strings.Contains(string(updSvc), want) {
+			t.Errorf("update service lacks %q:\n%s", want, updSvc)
+		}
+	}
+	if !strings.Contains(string(upd), "OnCalendar=*-*-* 04:12:00") || !UpdateJobInstalled(root, false) {
+		t.Errorf("update timer:\n%s", upd)
+	}
+	if strings.Contains(string(svc), "ReadWritePaths") {
+		t.Error("the scan must not be able to write the binary")
+	}
+	if strings.Join(c, "; ") != "systemctl daemon-reload; systemctl enable --now wpatrol.timer wpatrol-feed.timer wpatrol-update.timer" {
 		t.Errorf("commands = %v", c)
 	}
 
@@ -98,7 +116,7 @@ func TestInstallSystemd(t *testing.T) {
 
 	c = nil
 	removed, err := Remove(root, c.run)
-	if err != nil || len(removed) != 5 {
+	if err != nil || len(removed) != 7 {
 		t.Fatalf("removed %v, %v", removed, err)
 	}
 	if len(Installed(root)) != 0 {
@@ -107,7 +125,7 @@ func TestInstallSystemd(t *testing.T) {
 	if _, err := os.Stat(filepath.Dir(override)); err == nil {
 		t.Error("the override directory should be removed")
 	}
-	if strings.Join(c, "; ") != "systemctl disable --now wpatrol.timer; systemctl stop wpatrol.service; systemctl disable --now wpatrol-feed.timer; systemctl stop wpatrol-feed.service; systemctl daemon-reload; systemctl reset-failed wpatrol.service wpatrol.timer wpatrol-feed.service wpatrol-feed.timer" {
+	if strings.Join(c, "; ") != "systemctl disable --now wpatrol.timer; systemctl stop wpatrol.service; systemctl disable --now wpatrol-feed.timer; systemctl stop wpatrol-feed.service; systemctl disable --now wpatrol-update.timer; systemctl stop wpatrol-update.service; systemctl daemon-reload; systemctl reset-failed wpatrol.service wpatrol.timer wpatrol-feed.service wpatrol-feed.timer wpatrol-update.service wpatrol-update.timer" {
 		t.Errorf("commands = %v", c)
 	}
 }
@@ -154,5 +172,25 @@ func TestUnitsVerify(t *testing.T) {
 		if out, err := exec.Command(analyze, "calendar", expr).CombinedOutput(); err != nil {
 			t.Errorf("calendar %q: %v\n%s", expr, err, out)
 		}
+	}
+}
+
+// ProtectSystem=strict leaves writable only what the unit names: the state
+// directory, the log directory (events, reports) and the directories
+// configured elsewhere.
+func TestServiceUnitWritableDirectories(t *testing.T) {
+	o := Options{Times: []string{"05:00"}, Binary: "/usr/local/bin/wpatrol"}
+	svc := ServiceUnit(o)
+	for _, want := range []string{"StateDirectory=wpatrol\n", "LogsDirectory=wpatrol\nLogsDirectoryMode=0700\n"} {
+		if !strings.Contains(svc, want) {
+			t.Errorf("service lacks %q:\n%s", want, svc)
+		}
+	}
+	if strings.Contains(svc, "ReadWritePaths") {
+		t.Errorf("no directories configured elsewhere, yet:\n%s", svc)
+	}
+	o.Writable = []string{"/srv/wpatrol/reports", "/data/events"}
+	if svc := ServiceUnit(o); !strings.Contains(svc, "\nReadWritePaths=/srv/wpatrol/reports /data/events\n") {
+		t.Errorf("configured directories not writable:\n%s", svc)
 	}
 }

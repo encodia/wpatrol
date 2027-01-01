@@ -142,7 +142,7 @@ var signatures = []signature{
 		// checked for Googlebot and the spam fetched from another site.
 		name:   "SEO spam shown to search engines only (cloaking)",
 		groups: [][]string{{"googlebot"}, {"http_user_agent"}, {"file_get_contents", "curl_init", "wp_remote_get", "fopen"}, {"http://", "https://"}},
-		re:     regexp.MustCompile(`(file_get_contents|curl_init|wp_remote_get|fopen)\s*\(\s*['"]https?://`),
+		fn:     cloaking,
 		in:     inPage,
 	},
 	{
@@ -162,6 +162,31 @@ var signatures = []signature{
 		sev:    findings.High,
 	},
 }
+
+var reRemoteFetch = regexp.MustCompile(`(file_get_contents|curl_init|wp_remote_get|fopen)\s*\(\s*['"]https?://`)
+
+// cloaking finds a page fetched from another site next to a check of the
+// user agent for Googlebot. All of these appear in legitimate libraries
+// too, far apart: device detection libraries list Googlebot among
+// hundreds of user agents and may fetch geolocation services.
+func cloaking(lower []byte) bool {
+	for _, loc := range reRemoteFetch.FindAllIndex(lower, 100) {
+		near := lower[max(0, loc[0]-cloakingNear):min(len(lower), loc[1]+cloakingNear)]
+		// The user agent is often read once at the top of the file.
+		before := lower[max(0, loc[0]-cloakingUA):min(len(lower), loc[1]+cloakingNear)]
+		if bytes.Contains(near, []byte("googlebot")) && bytes.Contains(before, []byte("http_user_agent")) {
+			return true
+		}
+	}
+	return false
+}
+
+// Distances, in bytes, from the fetch: of the Googlebot check and of the
+// user agent.
+const (
+	cloakingNear = 600
+	cloakingUA   = 2000
+)
 
 var (
 	reIPAddress = regexp.MustCompile(`//\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}[:/]`)

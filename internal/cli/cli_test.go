@@ -3,6 +3,9 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -147,5 +150,102 @@ rule Loop { strings: $a = "a" condition: for any i in (1..#a): (@a[i] < 10) }`
 	write("")
 	if out, _ := run(t, "config", "check", "--config", cfgFile); !strings.Contains(out, "malware rules: off") {
 		t.Errorf("no rules:\n%s", out)
+	}
+}
+
+func TestScanHeartbeat(t *testing.T) {
+	var beats []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		beats = append(beats, r.URL.Query().Get("status")+": "+r.URL.Query().Get("msg"))
+		w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	// Email to a closed port: nothing to send succeeds, a message fails.
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	os.WriteFile(cfg, []byte(fmt.Sprintf(`
+state_dir: %s
+reports: {dir: %s}
+discovery: {roots: [%s]}
+notify:
+  update_check: false
+  summary: off
+  email: {host: 127.0.0.1, port: 1, security: none, from: a@example.com, to: [b@example.com]}
+heartbeat:
+  url: %s/push?status={status}&msg={message}
+`, t.TempDir(), t.TempDir(), t.TempDir(), srv.URL)), 0o600)
+
+	run(t, "scan", "--config", cfg, "--notify")
+	run(t, "scan", "--config", cfg, "--notify", "--summary")
+	// A partial scan is not the scheduled one: no heartbeat.
+	run(t, "scan", "--config", cfg, "--notify", "--root", t.TempDir())
+
+	if len(beats) != 2 || beats[0] != "up: 0 site(s), 0 finding(s)" || !strings.HasPrefix(beats[1], "down: notification failed: ") {
+		t.Errorf("unexpected heartbeats:\n%s", strings.Join(beats, "\n"))
+	}
+}
+
+func TestScanSeverityFlag(t *testing.T) {
+	if _, err := run(t, "scan", "--root", t.TempDir(), "--severity", "urgent"); err == nil || !strings.Contains(err.Error(), "--severity") {
+		t.Errorf("an unknown severity must be an error: %v", err)
+	}
+	if _, err := run(t, "scan", "--root", t.TempDir(), "--severity", "critical"); err != nil {
+		t.Errorf("valid severity: %v", err)
+	}
+}
+
+func TestScanSavesReports(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "reports")
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	os.WriteFile(cfg, []byte(fmt.Sprintf(`
+state_dir: %s
+reports: {dir: %s, max_age: 30d}
+discovery: {roots: [%s]}
+`, t.TempDir(), dir, t.TempDir())), 0o600)
+
+	if out, err := run(t, "report", "--config", cfg); err == nil || !strings.Contains(err.Error(), "no reports") {
+		t.Fatalf("no scan yet: %v\n%s", err, out)
+	}
+	for i := 0; i < 2; i++ {
+		if out, err := run(t, "scan", "--config", cfg); err != nil {
+			t.Fatalf("scan: %v\n%s", err, out)
+		}
+	}
+	// A partial scan is not saved.
+	run(t, "scan", "--config", cfg, "--root", t.TempDir())
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 2 {
+		t.Fatalf("expected 2 reports, got %d", len(entries))
+	}
+	if info, _ := entries[0].Info(); info.Mode().Perm() != 0o600 {
+		t.Errorf("report readable by others: %v", info.Mode())
+	}
+	out, err := run(t, "report", "--config", cfg, "--color", "never")
+	if err != nil || !strings.Contains(out, "Checked 0 site(s) at level 3") || !strings.Contains(out, "No findings.") {
+		t.Errorf("report: %v\n%s", err, out)
+	}
+	out, err = run(t, "report", "--config", cfg, "--list", "--color", "never")
+	if err != nil || strings.Count(out, "scan-") != 2 || !strings.Contains(out, "no findings") {
+		t.Errorf("list: %v\n%s", err, out)
+	}
+	first := strings.TrimSuffix(entries[0].Name(), ".json")
+	if out, err := run(t, "report", "--config", cfg, first, "--json"); err != nil || !strings.Contains(out, `"start"`) {
+		t.Errorf("named report as JSON: %v\n%s", err, out)
+	}
+	if _, err := run(t, "report", "--config", cfg, "scan-1999-01-01T00-00-00"); err == nil {
+		t.Error("an unknown report must be an error")
+	}
+}
+
+func TestConfigCheckShowsReports(t *testing.T) {
+	for content, want := range map[string]string{
+		"":                           "reports:       " + filepath.Join("/", "var", "log", "wpatrol", "reports") + ", kept 90 days (default: set reports.max_age to change it)",
+		"reports: {max_age: 365d}\n": ", kept 365 days\n",
+		"reports: {max_age: 0}\n":    "reports:       off (reports.max_age: 0)",
+	} {
+		cfg := filepath.Join(t.TempDir(), "config.yaml")
+		os.WriteFile(cfg, []byte(content), 0o600)
+		if out, err := run(t, "config", "check", "--config", cfg); err != nil || !strings.Contains(out, want) {
+			t.Errorf("config %q: %v\n%s", content, err, out)
+		}
 	}
 }

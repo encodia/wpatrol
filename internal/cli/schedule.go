@@ -75,7 +75,8 @@ func newScheduleCmd() *cobra.Command {
 			"  wpatrol schedule install --times 05:00,14:00 --timezone Europe/Rome\n\n" +
 			"Without --times and --timezone an installed schedule keeps its times. An hourly\n" +
 			"job that refreshes the vulnerability feed is installed too, at a minute of the\n" +
-			"hour derived from this server's machine ID.",
+			"hour derived from this server's machine ID, and a daily job that installs the\n" +
+			"new releases allowed by update.auto (it does nothing while that is off).",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			bin, err := os.Executable()
@@ -103,6 +104,7 @@ func newScheduleCmd() *cobra.Command {
 				timezone = curZone
 			}
 			opts := schedule.Options{Times: times, Timezone: timezone, Binary: bin, Root: root, FeedMinute: schedule.FeedMinute(root)}
+			opts.UpdateHour, opts.UpdateMinute = schedule.UpdateTime(root)
 			var res schedule.Result
 			if user {
 				cfg, err := loadConfig(cmd)
@@ -117,8 +119,11 @@ func newScheduleCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-			} else if res, err = schedule.Install(opts, systemRunner); err != nil {
-				return err
+			} else {
+				opts.Writable = writableDirs(cmd, root)
+				if res, err = schedule.Install(opts, systemRunner); err != nil {
+					return err
+				}
 			}
 			out, _ := styles(cmd)
 			w := cmd.OutOrStdout()
@@ -131,9 +136,10 @@ func newScheduleCmd() *cobra.Command {
 				fmt.Fprintln(w, out.dim("  "+f))
 			}
 			fmt.Fprintln(w, out.dim(fmt.Sprintf("Vulnerability feed refreshed hourly at minute %02d (this server's own minute; it downloads at most once a day).", opts.FeedMinute)))
+			fmt.Fprintln(w, out.dim(fmt.Sprintf("New releases checked daily at %02d:%02d server time; installed only as update.auto in the configuration allows (off by default).", opts.UpdateHour, opts.UpdateMinute)))
 			switch res.Backend {
 			case "systemd":
-				fmt.Fprintln(w, out.dim("Next runs: systemctl list-timers 'wpatrol*' · logs: journalctl -u wpatrol -u wpatrol-feed"))
+				fmt.Fprintln(w, out.dim("Next runs: systemctl list-timers 'wpatrol*' · logs: journalctl -u wpatrol -u wpatrol-feed -u wpatrol-update"))
 			case "crontab":
 				fmt.Fprintln(w, out.dim("Entries: crontab -l · output of the last run: "+opts.Output))
 			}
@@ -190,7 +196,7 @@ func newScheduleCmd() *cobra.Command {
 				fmt.Fprintln(w, out.dim(f))
 			}
 			if schedule.HasSystemd(root) && root == "" {
-				timers, _ := exec.Command("systemctl", "list-timers", "wpatrol.timer", "wpatrol-feed.timer", "--no-pager").CombinedOutput()
+				timers, _ := exec.Command("systemctl", "list-timers", "wpatrol.timer", "wpatrol-feed.timer", "wpatrol-update.timer", "--no-pager").CombinedOutput()
 				fmt.Fprintf(w, "\n%s", timers)
 				last, _ := exec.Command("systemctl", "show", "wpatrol.service", "-p", "Result", "-p", "ExecMainStatus", "--value").Output()
 				if fields := strings.Fields(string(last)); len(fields) == 2 {
@@ -203,4 +209,40 @@ func newScheduleCmd() *cobra.Command {
 
 	cmd.AddCommand(install, remove, status)
 	return cmd
+}
+
+// writableDirs are the directories of the configuration the scan writes to
+// outside /var/lib/wpatrol and /var/log/wpatrol, created now: the service
+// can only be given write access to existing ones. A configuration that
+// cannot be read gives none; the scan reports it.
+func writableDirs(cmd *cobra.Command, root string) []string {
+	cfg, err := loadConfig(cmd)
+	if err != nil {
+		return nil
+	}
+	dirs := []string{cfg.StateDir}
+	if cfg.Events.File != "" {
+		dirs = append(dirs, filepath.Dir(cfg.Events.File))
+	}
+	if cfg.ReportsMaxAge() > 0 {
+		dirs = append(dirs, cfg.Reports.Dir)
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, d := range dirs {
+		d = filepath.Clean(d)
+		if seen[d] || within(d, config.DefaultStateDir) || within(d, "/var/log/wpatrol") {
+			continue
+		}
+		seen[d] = true
+		if err := os.MkdirAll(filepath.Join(root, d), 0o700); err == nil {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// within reports whether path is dir or inside it.
+func within(path, dir string) bool {
+	return path == dir || strings.HasPrefix(path, dir+string(filepath.Separator))
 }

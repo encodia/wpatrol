@@ -256,3 +256,58 @@ func TestHTTPNoProbesByDefault(t *testing.T) {
 		t.Errorf("findings: %+v", out)
 	}
 }
+
+// A site served in https whose address in WordPress is still http://: the
+// stylesheet is redirected, and the error says what to fix.
+func TestHTTPReviewRedirectToHTTPS(t *testing.T) {
+	root := t.TempDir()
+	content := filepath.Join(root, "wp-content")
+	write(t, filepath.Join(content, "themes", "theme", "style.css"), "/* Theme Name: Theme */")
+	site := discovery.Site{WebRoot: root, ContentDir: content}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://"+r.Host+r.URL.Path, http.StatusMovedPermanently)
+	}))
+	defer srv.Close()
+	check := &HTTPCheck{client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		userAgent: "test", siteURL: func(context.Context, discovery.Site) (string, error) { return srv.URL, nil }}
+	_, err := check.Review(context.Background(), site, nil)
+	want := "/wp-content/themes/theme/style.css answered 301 to https://"
+	if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "update it to https://") {
+		t.Errorf("err = %v", err)
+	}
+
+	// Another kind of answer: just the status.
+	gone := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusForbidden) }))
+	defer gone.Close()
+	check.siteURL = func(context.Context, discovery.Site) (string, error) { return gone.URL, nil }
+	if _, err := check.Review(context.Background(), site, nil); err == nil || !strings.Contains(err.Error(), "style.css answered 403") || strings.Contains(err.Error(), "update it") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// WP_HOME of the configuration wins over the database, as in WordPress:
+// in Bedrock and Radicle it comes from .env.
+func TestHomeURLFromConfig(t *testing.T) {
+	proj := t.TempDir()
+	write(t, filepath.Join(proj, "config", "application.php"), `<?php
+use Roots\WPConfig\Config;
+use function Env\env;
+Config::define('WP_HOME', env('WP_HOME'));
+Config::define('WP_SITEURL', env('WP_SITEURL'));
+Config::apply();`)
+	write(t, filepath.Join(proj, ".env"), "DB_NAME=x\nWP_HOME='https://staging.example.com'\nWP_SITEURL=\"${WP_HOME}/wp\"\n")
+	site := discovery.Site{ProjectRoot: proj, WebRoot: filepath.Join(proj, "public"), ContentDir: filepath.Join(proj, "public", "content"),
+		Layout: discovery.LayoutRadicle, ConfigFiles: []string{filepath.Join(proj, ".env")}}
+	// No database here: the address must come from the configuration.
+	if got, err := homeURL(context.Background(), site); err != nil || got != "https://staging.example.com" {
+		t.Errorf("home = %q, %v", got, err)
+	}
+
+	// A classic wp-config.php with WP_HOME.
+	root := t.TempDir()
+	write(t, filepath.Join(root, "wp-config.php"), "<?php\ndefine( 'WP_HOME', 'https://www.example.org' );\n")
+	classic := discovery.Site{ProjectRoot: root, WebRoot: root, ConfigFiles: []string{filepath.Join(root, "wp-config.php")}}
+	if got, err := homeURL(context.Background(), classic); err != nil || got != "https://www.example.org" {
+		t.Errorf("classic home = %q, %v", got, err)
+	}
+}

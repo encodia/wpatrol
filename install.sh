@@ -89,16 +89,16 @@ if [ "$UNINSTALL" -eq 1 ]; then
 	if [ "$USER_MODE" -eq 0 ]; then
 		UNITS=/etc/systemd/system
 		if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
-			systemctl disable --now wpatrol.timer wpatrol-feed.timer >/dev/null 2>&1 || true
-			systemctl stop wpatrol.service wpatrol-feed.service >/dev/null 2>&1 || true
+			systemctl disable --now wpatrol.timer wpatrol-feed.timer wpatrol-update.timer >/dev/null 2>&1 || true
+			systemctl stop wpatrol.service wpatrol-feed.service wpatrol-update.service >/dev/null 2>&1 || true
 		fi
-		for u in wpatrol.service wpatrol.timer wpatrol-feed.service wpatrol-feed.timer; do
+		for u in wpatrol.service wpatrol.timer wpatrol-feed.service wpatrol-feed.timer wpatrol-update.service wpatrol-update.timer; do
 			rm -rf "${UNITS:?}/$u" "${UNITS:?}/$u.d"
 		done
 		rm -f /etc/cron.d/wpatrol
 		if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
 			systemctl daemon-reload || true
-			systemctl reset-failed wpatrol.service wpatrol.timer wpatrol-feed.service wpatrol-feed.timer >/dev/null 2>&1 || true
+			systemctl reset-failed wpatrol.service wpatrol.timer wpatrol-feed.service wpatrol-feed.timer wpatrol-update.service wpatrol-update.timer >/dev/null 2>&1 || true
 		fi
 	elif command -v crontab >/dev/null 2>&1 && crontab -l 2>/dev/null | grep -q '^# BEGIN wpatrol'; then
 		crontab -l | sed '/^# BEGIN wpatrol/,/^# END wpatrol/d' | crontab - || say "warning: could not remove the crontab entries"
@@ -219,7 +219,7 @@ fi
 say ""
 say "Next steps:"
 if [ "$NEW_CONFIG" -eq 1 ]; then
-	say "  1. edit $CONFIG_DIR/config.yaml (Discord webhook, email or SES)"
+	say "  1. edit $CONFIG_DIR/config.yaml (Discord, Slack or Telegram, email or SES)"
 	say "  2. $CMD notify test      # check the notifications"
 	say "  3. $CMD scan             # first scan, results on screen"
 else

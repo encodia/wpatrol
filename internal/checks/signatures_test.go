@@ -69,6 +69,12 @@ func TestPageSignatures(t *testing.T) {
 		{"NDSW in a theme", "<?php wp_footer(); ?><script>" + ndsw + "</script>", true},
 		{"address as chr()", `<?php $u = chr(104).chr(116).chr(116).chr(112).chr(115);`, true},
 
+		{"cloaking, user agent read at the top", "<?php\n$ua = strtolower($_SERVER['HTTP_USER_AGENT']);\n" + strings.Repeat("// padding\n", 80) + "if (strpos($ua, 'googlebot') !== false) {\n\techo @file_get_contents(\"https://example.invalid/links.txt\");\n}", true},
+		{"cloaking, page fetched first", `<?php $spam = file_get_contents('http://example.invalid/p'); if (preg_match('/googlebot/i', $_SERVER['HTTP_USER_AGENT'])) { echo $spam; }`, true},
+
+		// A device detection library lists Googlebot among the user agents
+		// and fetches a geolocation service far away from it.
+		{"device detection library", "<?php class Mobile_Detect {\n protected static $utilities = array('Bot' => 'Googlebot|facebookexternalhit|bingbot');\n public function getUserAgent() { return $_SERVER['HTTP_USER_AGENT']; }\n" + strings.Repeat(" public function f() { return 1; }\n", 100) + " public static function ip() { return json_decode(file_get_contents('http://ipinfo.io/json')); }\n}", false},
 		{"bot detection", `<?php if ( preg_match( '/googlebot|bingbot/i', $_SERVER['HTTP_USER_AGENT'] ) ) { return; } $r = wp_remote_get( $url );`, false},
 		{"casino review", `<?php ?><p>Our casino review</p><a href="/casino">read more</a>`, false},
 		{"hidden menu", `<?php ?><nav style="display:none"><a href="/about">About</a></nav>`, false},

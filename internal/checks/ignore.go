@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
+
+	"github.com/encodia/wpatrol/internal/findings"
 )
 
 // NormalizeIgnore turns the configured ignore patterns into absolute glob
@@ -31,14 +33,17 @@ func ValidIgnorePattern(p string) bool {
 }
 
 // Ignore removes the findings whose path matches one of the patterns and
-// counts them in rep.Ignored. Patterns must be normalized.
+// counts them in rep.Ignored. Patterns must be normalized. In a site
+// deployed with Deployer or Capistrano, a path also matches through
+// <app>/current instead of <app>/releases/<n>.
 func Ignore(rep *Report, patterns []string) {
 	if len(patterns) == 0 {
 		return
 	}
 	kept := rep.Findings[:0]
 	for _, f := range rep.Findings {
-		if f.Path != "" && matchAny(patterns, filepath.ToSlash(f.Path)) {
+		_, stable := findings.Stable(f.Site, f.Path)
+		if f.Path != "" && (matchAny(patterns, filepath.ToSlash(f.Path)) || matchAny(patterns, filepath.ToSlash(stable))) {
 			rep.Ignored++
 			continue
 		}

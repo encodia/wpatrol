@@ -30,6 +30,11 @@ notify:
   report_unchecked: false
   discord:
     webhook_url: https://discord.com/api/webhooks/1/abc
+  slack:
+    webhook_url: https://hooks.slack.com/services/T0/B0/abc
+  telegram:
+    bot_token: 123456789:fake-token-for-wpatrol-tests-only
+    chat_id: -1001234567890
   email:
     host: smtp.example.com
     security: tls
@@ -42,13 +47,16 @@ notify:
 	if err != nil {
 		t.Fatal(err)
 	}
+	if tg := cfg.Notify.Telegram; tg.ChatID != "-1001234567890" {
+		t.Errorf("an unquoted chat_id must be read as text: %+v", tg)
+	}
 	if cfg.ServerName != "web-01" || cfg.MinSeverity() != findings.High || *cfg.Notify.ReportUnchecked {
 		t.Errorf("unexpected config: %+v", cfg)
 	}
 	if cfg.Notify.Email.Port != 465 {
 		t.Errorf("tls should default to port 465, got %d", cfg.Notify.Email.Port)
 	}
-	if got := strings.Join(cfg.Channels(), ","); got != "discord,email" {
+	if got := strings.Join(cfg.Channels(), ","); got != "discord,slack,telegram,email" {
 		t.Errorf("channels = %s", got)
 	}
 	if len(cfg.Warnings) != 0 {
@@ -132,18 +140,25 @@ func TestExplicitMissingFileFails(t *testing.T) {
 
 func TestInvalidConfigs(t *testing.T) {
 	cases := map[string]string{
-		"unknown key":      "notifyy: {}",
-		"bad severity":     "notify: {min_severity: urgent}",
-		"http webhook":     "notify: {discord: {webhook_url: 'http://discord.com/x'}}",
-		"email incomplete": "notify: {email: {host: smtp.example.com}}",
-		"bad security":     "notify: {email: {host: h, from: f, to: [t], security: ssl}}",
-		"plain password":   "notify: {email: {host: h, from: f, to: [t], security: none, password: p}}",
-		"ses incomplete":   "notify: {ses: {region: eu-south-1}}",
-		"ses half keys":    "notify: {ses: {region: r, from: f, to: [t], access_key_id: AKIA}}",
-		"bad summary":      "notify: {summary: monthly}",
-		"bad summary day":  "notify: {summary_day: lunedi}",
-		"relative rules":   "malware_rules: {paths: [rules]}",
-		"bad disable":      "malware_rules: {paths: [/etc/wpatrol/rules], disable: ['SUSP_[']}",
+		"unknown key":        "notifyy: {}",
+		"bad severity":       "notify: {min_severity: urgent}",
+		"http webhook":       "notify: {discord: {webhook_url: 'http://discord.com/x'}}",
+		"http slack":         "notify: {slack: {webhook_url: 'http://hooks.slack.com/x'}}",
+		"telegram token":     "notify: {telegram: {bot_token: 'abc', chat_id: '1'}}",
+		"telegram chat":      "notify: {telegram: {bot_token: '123456789:fake-token-for-wpatrol-tests-only', chat_id: 'my group'}}",
+		"telegram no chat":   "notify: {telegram: {bot_token: '123456789:fake-token-for-wpatrol-tests-only'}}",
+		"heartbeat scheme":   "heartbeat: {url: 'ftp://monitor.example.com/x'}",
+		"heartbeat no url":   "heartbeat: {fail_url: 'https://hc-ping.com/u/fail'}",
+		"heartbeat bad fail": "heartbeat: {url: 'https://hc-ping.com/u', fail_url: 'hc-ping.com/u/fail'}",
+		"email incomplete":   "notify: {email: {host: smtp.example.com}}",
+		"bad security":       "notify: {email: {host: h, from: f, to: [t], security: ssl}}",
+		"plain password":     "notify: {email: {host: h, from: f, to: [t], security: none, password: p}}",
+		"ses incomplete":     "notify: {ses: {region: eu-south-1}}",
+		"ses half keys":      "notify: {ses: {region: r, from: f, to: [t], access_key_id: AKIA}}",
+		"bad summary":        "notify: {summary: monthly}",
+		"bad summary day":    "notify: {summary_day: lunedi}",
+		"relative rules":     "malware_rules: {paths: [rules]}",
+		"bad disable":        "malware_rules: {paths: [/etc/wpatrol/rules], disable: ['SUSP_[']}",
 	}
 	for name, content := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -160,6 +175,32 @@ func TestWorldReadableSecretsWarn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(cfg.Warnings) != 1 {
+		t.Errorf("expected a permission warning, got %v", cfg.Warnings)
+	}
+}
+
+func TestWorldReadableSlackWebhookWarns(t *testing.T) {
+	p := writeConfig(t, "notify: {slack: {webhook_url: 'https://hooks.slack.com/services/T0/B0/x'}}", 0o644)
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Warnings) != 1 {
+		t.Errorf("expected a permission warning, got %v", cfg.Warnings)
+	}
+}
+
+func TestHeartbeatConfig(t *testing.T) {
+	p := writeConfig(t, "heartbeat: {url: 'http://kuma.lan:3001/api/push/T?status={status}&msg={message}'}", 0o644)
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Heartbeat == nil || cfg.Heartbeat.FailURL != "" {
+		t.Errorf("unexpected heartbeat: %+v", cfg.Heartbeat)
+	}
+	// The URL lets anyone report for this server: it is a secret.
 	if len(cfg.Warnings) != 1 {
 		t.Errorf("expected a permission warning, got %v", cfg.Warnings)
 	}
@@ -276,5 +317,34 @@ func TestLevel(t *testing.T) {
 		if err != nil || c.LevelNumber() != want {
 			t.Errorf("level %q: %d, %v", level, c.LevelNumber(), err)
 		}
+	}
+}
+
+func TestReportsSettings(t *testing.T) {
+	asRoot(t)
+	cfg, err := Load(writeConfig(t, "", 0o600))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Reports.Dir != "/var/log/wpatrol/reports" || cfg.Reports.MaxAge != "90d" || cfg.ReportsMaxAge() != 90*24*time.Hour {
+		t.Errorf("defaults: %+v", cfg.Reports)
+	}
+	for in, want := range map[string]time.Duration{"30d": 30 * 24 * time.Hour, "720h": 720 * time.Hour, "0": 0, " 7d ": 7 * 24 * time.Hour} {
+		cfg, err := Load(writeConfig(t, "reports:\n  max_age: \""+in+"\"\n", 0o600))
+		if err != nil || cfg.ReportsMaxAge() != want {
+			t.Errorf("max_age %q: %v, %v", in, cfg.ReportsMaxAge(), err)
+		}
+	}
+	for _, in := range []string{"-1d", "ninety", "3651d", "1y"} {
+		if _, err := Load(writeConfig(t, "reports:\n  max_age: \""+in+"\"\n", 0o600)); err == nil || !strings.Contains(err.Error(), "reports.max_age") {
+			t.Errorf("max_age %q accepted: %v", in, err)
+		}
+	}
+	if _, err := Load(writeConfig(t, "reports:\n  dir: relative/path\n", 0o600)); err == nil {
+		t.Error("a relative reports.dir must be an error")
+	}
+	home := asUser(t)
+	if cfg, _ := Load(""); cfg.Reports.Dir != filepath.Join(home, ".local", "state", "wpatrol", "reports") {
+		t.Errorf("user reports dir: %s", cfg.Reports.Dir)
 	}
 }

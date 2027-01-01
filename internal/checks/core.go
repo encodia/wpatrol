@@ -41,11 +41,24 @@ type CoreIntegrity struct {
 	env   *Env
 	mu    sync.Mutex
 	cache map[string]map[string]string // "version|locale" -> path -> md5
+	// dir keeps, per site, the MD5 of each core file with its size, times
+	// and inode, so that unchanged files are not read again ("" = none).
+	dir string
 }
 
 // NewCoreIntegrity returns the core integrity check.
 func NewCoreIntegrity(env *Env) *CoreIntegrity {
-	return &CoreIntegrity{env: env, cache: map[string]map[string]string{}}
+	c := &CoreIntegrity{env: env, cache: map[string]map[string]string{}}
+	if env != nil && env.StateDir != "" {
+		c.dir = filepath.Join(env.StateDir, "core-cache")
+	}
+	return c
+}
+
+// Close removes the hash caches of sites not scanned for a month.
+func (c *CoreIntegrity) Close() error {
+	pruneCaches(c.dir)
+	return nil
 }
 
 func (c *CoreIntegrity) ID() string { return "core-integrity" }
@@ -103,6 +116,8 @@ func (c *CoreIntegrity) Run(ctx context.Context, site discovery.Site) ([]finding
 		return findings.Finding{Severity: sev, Check: c.ID(), Site: site.WebRoot, Path: path, Message: msg}
 	}
 
+	hashes := loadFileCache(siteCachePath(c.dir, site.WebRoot), coreCacheVersion)
+	defer hashes.save()
 	for rel, want := range sums {
 		if strings.HasPrefix(rel, "wp-content/") {
 			continue // bundled themes and plugins are updated or removed independently
@@ -111,7 +126,7 @@ func (c *CoreIntegrity) Run(ctx context.Context, site discovery.Site) ([]finding
 			continue
 		}
 		full := filepath.Join(site.CoreDir, filepath.FromSlash(rel))
-		got, err := md5File(full)
+		got, err := md5Cached(hashes, full)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			// Files in the core root (readme.html, license.txt, wp-config-sample.php)
@@ -480,6 +495,31 @@ func modifiedSeverity(rel string) findings.Severity {
 
 func inCoreSubdir(rel string) bool {
 	return strings.HasPrefix(rel, "wp-admin/") || strings.HasPrefix(rel, "wp-includes/")
+}
+
+// md5Cached returns the MD5 of a file, read again only when its size,
+// modification time, change time or inode differ from those cached. The
+// change time cannot be set back by the owner of a file (touch only sets the
+// modification time), so a file modified after it was cached is read again.
+// A file that changes while it is read is cached with its old key, and so is
+// read again at the next scan.
+func md5Cached(cache *fileCache, path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return md5File(path)
+	}
+	key := fileKeyOf(info)
+	if v, ok := cache.get(path, key); ok {
+		return v, nil
+	}
+	v, err := md5File(path)
+	if err == nil {
+		cache.put(path, key, v)
+	}
+	return v, err
 }
 
 func md5File(path string) (string, error) {

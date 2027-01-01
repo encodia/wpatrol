@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/encodia/wpatrol/internal/heartbeat"
 	"github.com/encodia/wpatrol/internal/notify"
 )
 
@@ -18,7 +19,7 @@ func newNotifyCmd() *cobra.Command {
 	}
 	cmd.AddCommand(&cobra.Command{
 		Use:   "test",
-		Short: "Send a test message to every configured notification channel",
+		Short: "Send a test message to every configured notification channel, and the heartbeat",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := loadConfig(cmd)
@@ -48,6 +49,13 @@ func newNotifyCmd() *cobra.Command {
 					fmt.Fprintf(cmd.OutOrStdout(), "%s%s\n", out.emoji("❌"), out.paint(ansiRed, err.Error()))
 				} else {
 					fmt.Fprintln(cmd.OutOrStdout(), out.success(n+": test message sent"))
+				}
+			}
+			if cfg.Heartbeat != nil {
+				if err := sendHeartbeat(ctx, cmd, cfg, heartbeat.Result{Message: "test from wpatrol notify test"}); err != nil {
+					failed = true
+				} else {
+					fmt.Fprintln(cmd.OutOrStdout(), out.success("heartbeat: sent (the monitor shows the server as up)"))
 				}
 			}
 			if failed {

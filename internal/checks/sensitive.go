@@ -113,6 +113,19 @@ var (
 	envSecret = regexp.MustCompile(`(?im)^\s*(export\s+)?[a-z0-9_]*(pass|secret|key|token|salt)[a-z0-9_]*\s*=\s*\S`)
 )
 
+// testDirs are the directories where libraries keep their tests.
+var testDirs = map[string]bool{"test": true, "tests": true, "testenv": true, "testing": true, "fixtures": true, "__tests__": true, "spec": true}
+
+// inTestDir tells whether a file is inside a test directory.
+func inTestDir(path string) bool {
+	for _, part := range strings.Split(filepath.ToSlash(filepath.Dir(path)), "/") {
+		if testDirs[strings.ToLower(part)] {
+			return true
+		}
+	}
+	return false
+}
+
 // fileKind classifies a file name (lower case).
 type fileKind int
 
@@ -298,6 +311,11 @@ func (s SensitiveFiles) Run(ctx context.Context, site discovery.Site) ([]finding
 					return nil
 				}
 				switch {
+				case inCode(path) && inTestDir(path):
+					// Shipped by a library for its own tests (e.g. credis'
+					// testenv/.env in Redis Object Cache): the same for every
+					// site, with no secret of this one.
+					add(findings.Low, path, ".env of the tests of a library, shipped with a plugin or theme: no secret of the site, but it can be downloaded unless the web server denies it")
 				case envSecret.Match(data):
 					add(findings.Critical, path, ".env file with passwords or keys inside the web root: it can be downloaded unless the web server denies it")
 				case !inCode(path):

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/encodia/wpatrol/internal/findings"
+	"github.com/encodia/wpatrol/internal/update"
 )
 
 // DefaultPath is where the configuration is read from when --config is not
@@ -88,8 +90,14 @@ type Config struct {
 	// Events configures the log of scans and problems, for Wazuh and
 	// other collectors.
 	Events Events `yaml:"events"`
+	// Reports configures the copy of every scan kept for wpatrol report.
+	Reports Reports `yaml:"reports"`
 	// Skip lists checks not run on some sites.
 	Skip []Skip `yaml:"skip"`
+	// Heartbeat tells an external monitor that the scheduled scans run.
+	Heartbeat *Heartbeat `yaml:"heartbeat"`
+	// Update configures the automatic installation of new releases.
+	Update Update `yaml:"update"`
 
 	// Path is the file the configuration was read from ("" when none exists).
 	Path string `yaml:"-"`
@@ -152,6 +160,37 @@ var CheckIDs = []string{
 	"permissions", "hardening", "admin-users", "database", "db-health", "vulnerabilities", "http",
 }
 
+// Update says which new releases the daily update job installs by itself
+// (wpatrol self-update --auto, installed by wpatrol schedule install).
+type Update struct {
+	// Auto is off (default), patch, minor or all.
+	Auto string `yaml:"auto"`
+	// Delay is how long a release must have been published before it is
+	// installed: 0, 12h, 2d (default 2d).
+	Delay string `yaml:"delay"`
+}
+
+// UpdatePolicy returns the parsed update.auto.
+func (c *Config) UpdatePolicy() update.Policy {
+	p, _ := update.ParsePolicy(c.Update.Auto)
+	return p
+}
+
+// UpdateDelay returns the parsed update.delay.
+func (c *Config) UpdateDelay() time.Duration {
+	d, _ := update.ParseDelay(c.Update.Delay)
+	return d
+}
+
+// Heartbeat is requested after every scan with --notify (the scheduled
+// ones), so that a monitor raises an alert when it stops arriving.
+type Heartbeat struct {
+	// URL is requested after every scan that did its job.
+	URL string `yaml:"url"`
+	// FailURL is requested when the scan or the notifications failed.
+	FailURL string `yaml:"fail_url"`
+}
+
 // Events writes a JSON event for every scan and for every problem that
 // appears or goes away.
 type Events struct {
@@ -159,6 +198,60 @@ type Events struct {
 	File string `yaml:"file"`
 	// Syslog also sends the events to the local syslog (journald).
 	Syslog bool `yaml:"syslog"`
+}
+
+// Reports configures the full results of the scans kept on disk, read
+// back with wpatrol report.
+type Reports struct {
+	// Dir is where they are kept (default DefaultReportsDir).
+	Dir string `yaml:"dir"`
+	// MaxAge is how long they are kept, such as 90d or 720h (default
+	// DefaultReportsMaxAge); 0 saves none.
+	MaxAge string `yaml:"max_age"`
+	// MaxAgeDefault tells whether MaxAge is the default, not set in the
+	// file (for config check).
+	MaxAgeDefault bool `yaml:"-"`
+}
+
+// DefaultReportsMaxAge is how long reports are kept by default.
+const DefaultReportsMaxAge = "90d"
+
+// maxReportsAge bounds reports.max_age: ten years.
+const maxReportsAge = 3650 * 24 * time.Hour
+
+// ParseAge parses a retention such as 90d, 720h or 0.
+func ParseAge(s string) (time.Duration, error) {
+	s = strings.TrimSpace(s)
+	var d time.Duration
+	var err error
+	if n, ok := strings.CutSuffix(s, "d"); ok {
+		var days int
+		days, err = strconv.Atoi(n)
+		d = time.Duration(days) * 24 * time.Hour
+	} else if s == "0" {
+		d = 0
+	} else {
+		d, err = time.ParseDuration(s)
+	}
+	if err != nil || d < 0 || d > maxReportsAge {
+		return 0, fmt.Errorf("%q is not a duration such as 90d, 720h or 0 (at most 3650d)", s)
+	}
+	return d, nil
+}
+
+// ReportsMaxAge returns the parsed reports.max_age (0: no reports).
+func (c *Config) ReportsMaxAge() time.Duration {
+	d, _ := ParseAge(c.Reports.MaxAge)
+	return d
+}
+
+// DefaultReportsDir is where reports are kept: /var/log/wpatrol/reports as
+// root, the state directory as a user.
+func DefaultReportsDir() string {
+	if UserMode() {
+		return filepath.Join(StateDir(), "reports")
+	}
+	return "/var/log/wpatrol/reports"
 }
 
 // Enabled reports whether events are written anywhere.
@@ -185,10 +278,12 @@ type Notify struct {
 	// Summary sends a status report per server: weekly (default), daily or off.
 	Summary string `yaml:"summary"`
 	// SummaryDay is the weekday of the weekly summary (default: monday).
-	SummaryDay string   `yaml:"summary_day"`
-	Discord    *Discord `yaml:"discord"`
-	Email      *Email   `yaml:"email"`
-	SES        *SES     `yaml:"ses"`
+	SummaryDay string    `yaml:"summary_day"`
+	Discord    *Discord  `yaml:"discord"`
+	Slack      *Slack    `yaml:"slack"`
+	Telegram   *Telegram `yaml:"telegram"`
+	Email      *Email    `yaml:"email"`
+	SES        *SES      `yaml:"ses"`
 }
 
 // SES sends notifications through the Amazon SES API. Without access keys
@@ -201,9 +296,30 @@ type SES struct {
 	SecretAccessKey string   `yaml:"secret_access_key"`
 }
 
+var (
+	telegramToken = regexp.MustCompile(`^[0-9]+:[A-Za-z0-9_-]{30,}$`)
+	telegramChat  = regexp.MustCompile(`^(-?[0-9]+|@[A-Za-z][A-Za-z0-9_]{3,})$`)
+)
+
 // Discord sends notifications to a Discord channel through a webhook.
 type Discord struct {
 	WebhookURL string `yaml:"webhook_url"`
+}
+
+// Slack sends notifications to a Slack channel through an incoming webhook.
+type Slack struct {
+	WebhookURL string `yaml:"webhook_url"`
+}
+
+// Telegram sends notifications to a chat through a bot.
+type Telegram struct {
+	// BotToken is the token given by @BotFather.
+	BotToken string `yaml:"bot_token"`
+	// ChatID is the chat: a number (negative for groups and channels) or
+	// @name for a public channel.
+	ChatID string `yaml:"chat_id"`
+	// ThreadID is the topic in a group with topics (optional).
+	ThreadID int `yaml:"thread_id"`
 }
 
 // Email sends notifications through an SMTP server.
@@ -266,6 +382,13 @@ func (c *Config) applyDefaults() {
 	}
 	if c.StateDir == "" {
 		c.StateDir = StateDir()
+	}
+	if c.Reports.Dir == "" {
+		c.Reports.Dir = DefaultReportsDir()
+	}
+	if strings.TrimSpace(c.Reports.MaxAge) == "" {
+		c.Reports.MaxAge = DefaultReportsMaxAge
+		c.Reports.MaxAgeDefault = true
 	}
 	if len(c.Discovery.Roots) == 0 {
 		c.Discovery.Roots = DefaultRoots()
@@ -359,10 +482,50 @@ func (c *Config) validate() error {
 	if f := c.Events.File; f != "" && !filepath.IsAbs(f) {
 		return fmt.Errorf("events.file: %q must be an absolute path", f)
 	}
+	if !filepath.IsAbs(c.Reports.Dir) {
+		return fmt.Errorf("reports.dir: %q must be an absolute path", c.Reports.Dir)
+	}
+	if _, err := ParseAge(c.Reports.MaxAge); err != nil {
+		return fmt.Errorf("reports.max_age: %w", err)
+	}
 	if d := c.Notify.Discord; d != nil {
 		u, err := url.Parse(d.WebhookURL)
 		if err != nil || u.Scheme != "https" || u.Host == "" {
 			return errors.New("notify.discord.webhook_url must be an https:// URL")
+		}
+	}
+	if _, err := update.ParsePolicy(c.Update.Auto); err != nil {
+		return fmt.Errorf("update.auto: %w", err)
+	}
+	if _, err := update.ParseDelay(c.Update.Delay); err != nil {
+		return fmt.Errorf("update.delay: %w", err)
+	}
+	if h := c.Heartbeat; h != nil {
+		for _, f := range []struct{ name, value string }{{"url", h.URL}, {"fail_url", h.FailURL}} {
+			if f.value == "" && f.name == "fail_url" {
+				continue
+			}
+			u, err := url.Parse(f.value)
+			if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+				return fmt.Errorf("heartbeat.%s must be an https:// or http:// URL", f.name)
+			}
+		}
+	}
+	if tg := c.Notify.Telegram; tg != nil {
+		if !telegramToken.MatchString(tg.BotToken) {
+			return errors.New("notify.telegram.bot_token must be the token given by @BotFather (123456:ABC...)")
+		}
+		if !telegramChat.MatchString(tg.ChatID) {
+			return errors.New("notify.telegram.chat_id must be the number of the chat (e.g. -1001234567890) or @channelname")
+		}
+		if tg.ThreadID < 0 {
+			return errors.New("notify.telegram.thread_id must be the number of a topic")
+		}
+	}
+	if sl := c.Notify.Slack; sl != nil {
+		u, err := url.Parse(sl.WebhookURL)
+		if err != nil || u.Scheme != "https" || u.Host == "" {
+			return errors.New("notify.slack.webhook_url must be an https:// URL")
 		}
 	}
 	if e := c.Notify.Email; e != nil {
@@ -410,7 +573,7 @@ func (c *Config) validate() error {
 }
 
 func (c *Config) hasSecrets() bool {
-	return c.Notify.Discord != nil || c.Vulnerabilities.WordfenceAPIKey != "" ||
+	return c.Notify.Discord != nil || c.Notify.Slack != nil || c.Notify.Telegram != nil || c.Heartbeat != nil || c.Vulnerabilities.WordfenceAPIKey != "" ||
 		(c.Notify.Email != nil && c.Notify.Email.Password != "") ||
 		(c.Notify.SES != nil && c.Notify.SES.SecretAccessKey != "")
 }
@@ -443,6 +606,12 @@ func (c *Config) Channels() []string {
 	var out []string
 	if c.Notify.Discord != nil {
 		out = append(out, "discord")
+	}
+	if c.Notify.Slack != nil {
+		out = append(out, "slack")
+	}
+	if c.Notify.Telegram != nil {
+		out = append(out, "telegram")
 	}
 	if c.Notify.Email != nil {
 		out = append(out, "email")
@@ -513,6 +682,17 @@ notify:
   # discord:
   #   webhook_url: https://discord.com/api/webhooks/...
 
+  # Slack incoming webhook of a Slack app, for one channel.
+  # slack:
+  #   webhook_url: https://hooks.slack.com/services/...
+
+  # Telegram bot (create it with @BotFather) and the chat it writes to: a
+  # private chat, a group or a channel where the bot is an administrator.
+  # telegram:
+  #   bot_token: "123456789:AA..."
+  #   chat_id: "-1001234567890"   # or "@channelname" for a public channel
+  #   # thread_id: 42             # topic, in a group with topics
+
   # email:
   #   host: smtp.example.com
   #   port: 587
@@ -567,6 +747,39 @@ notify:
 #   file: ` + DefaultEventsFile() + `
 #   # Also send the events to syslog/journald (tag wpatrol).
 #   syslog: false
+
+# The full results of every scan, read with wpatrol report, kept for
+# max_age (such as 90d or 720h; 0 saves none).
+# reports:
+#   dir: ` + DefaultReportsDir() + `
+#   max_age: ` + DefaultReportsMaxAge + `
+
+# Automatic updates: the daily update job (installed by wpatrol schedule
+# install) installs new signed releases by itself. The new binary is tried
+# with this configuration before it replaces the old one, and every update
+# (or failure) is notified. auto: off (default); patch: fixes only, e.g.
+# 0.12.2 -> 0.12.3; minor: also 0.12 -> 0.13 (before 1.0 these may change
+# the configuration); all: also major versions. Releases are installed only
+# once they have been published for delay (default 2d; 0 = at the first run
+# after the release). Releases not covered are notified, as with
+# update_check.
+# update:
+#   auto: patch
+#   delay: 2d
+
+# Dead man's switch: after every scheduled scan, request a URL of a
+# monitor, which raises an alert when it stops hearing from this server
+# (server down, timer broken, wpatrol failing). Findings on the sites are
+# not a failure; a failed scan or failed notifications are. In the URLs,
+# {status} becomes up or down, {message} a short description of the scan
+# and {duration_ms} its duration. Without fail_url a failure is sent to url
+# only if it holds {status}; otherwise nothing is sent and the monitor
+# notices the missing heartbeat.
+# heartbeat:
+#   # Uptime Kuma, Push monitor:
+#   url: https://kuma.example.com/api/push/TOKEN?status={status}&msg={message}&ping={duration_ms}
+#   # healthchecks.io: url https://hc-ping.com/UUID, fail_url .../fail.
+#   # Better Stack: url .../api/v1/heartbeat/TOKEN, fail_url .../fail.
 
 # Ask the web server what it really serves: whether the dumps, backups and
 # logs found are downloadable (their severity is raised, or lowered when the

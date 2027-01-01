@@ -2,11 +2,16 @@ package cli
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/encodia/wpatrol/internal/config"
+	"github.com/encodia/wpatrol/internal/heartbeat"
+	"github.com/encodia/wpatrol/internal/schedule"
+	"github.com/encodia/wpatrol/internal/update"
 )
 
 func newConfigCmd() *cobra.Command {
@@ -79,6 +84,31 @@ func newConfigCmd() *cobra.Command {
 				evs = []string{"off"}
 			}
 			fmt.Fprintf(w, "  events:        %s\n", strings.Join(evs, ", "))
+			fmt.Fprintf(w, "  reports:       %s\n", reportsLine(cfg))
+			hb := "off"
+			if h := cfg.Heartbeat; h != nil {
+				// Only the host: the URL holds the token.
+				hb = "on, to " + hostOf(h.URL)
+				switch {
+				case h.FailURL != "":
+					hb += ", failures to " + hostOf(h.FailURL)
+				case strings.Contains(h.URL, heartbeat.PlaceholderStatus):
+					hb += ", failures with {status}"
+				default:
+					hb += ", failures not reported (the heartbeat stops)"
+				}
+			}
+			fmt.Fprintf(w, "  heartbeat:     %s\n", hb)
+			upd := "off"
+			if p := cfg.UpdatePolicy(); p != update.Off {
+				upd = fmt.Sprintf("%s, releases published at least %s ago", p, formatDelay(cfg.UpdateDelay()))
+				if !schedule.UpdateJobInstalled("", config.UserMode()) {
+					upd += " " + out.warn("(the daily update job is not installed: run `wpatrol schedule install`)")
+				}
+			}
+			fmt.Fprintf(w, "  auto update:   %s\n", upd)
+			// Last: the list of skipped rules can be long, and rules that
+			// cannot be loaded are an error.
 			if !cfg.MalwareRules.Enabled() {
 				fmt.Fprintf(w, "  malware rules: off\n")
 				return nil
@@ -100,4 +130,39 @@ func newConfigCmd() *cobra.Command {
 		},
 	})
 	return cmd
+}
+
+func formatDelay(d time.Duration) string {
+	switch {
+	case d == 0:
+		return "0"
+	case d%(24*time.Hour) == 0:
+		return fmt.Sprintf("%dd", d/(24*time.Hour))
+	}
+	return strings.TrimSuffix(strings.TrimSuffix(d.String(), "0s"), "0m")
+}
+
+func hostOf(raw string) string {
+	if u, err := url.Parse(raw); err == nil {
+		return u.Host
+	}
+	return "?"
+}
+
+// reportsLine says where reports are kept and for how long, and whether
+// that is the default: people upgrading may not know the setting exists.
+func reportsLine(cfg *config.Config) string {
+	age := cfg.ReportsMaxAge()
+	if age == 0 {
+		return "off (reports.max_age: 0)"
+	}
+	period := age.String()
+	if age%(24*time.Hour) == 0 {
+		period = fmt.Sprintf("%d days", age/(24*time.Hour))
+	}
+	line := fmt.Sprintf("%s, kept %s", cfg.Reports.Dir, period)
+	if cfg.Reports.MaxAgeDefault {
+		line += " (default: set reports.max_age to change it)"
+	}
+	return line
 }

@@ -152,7 +152,16 @@ func emailBody(m Message) string {
 		fmt.Fprintf(&b, "This is a test notification from wpatrol on %s.\n\n", m.Server)
 		b.WriteString("If you are reading it, email notifications are working.\n")
 	} else if u := m.Update; u != nil {
-		fmt.Fprintf(&b, "wpatrol %s is available; %s runs %s.\n\nUpdate with:\n\n    sudo wpatrol self-update\n", u.Latest, m.Server, u.Installed)
+		switch {
+		case u.Done:
+			fmt.Fprintf(&b, "%s was updated automatically from wpatrol %s to %s.\n\nIf something is wrong:\n\n    sudo wpatrol self-update --rollback\n", m.Server, u.Installed, u.Latest)
+		case u.Failed != "":
+			fmt.Fprintf(&b, "The automatic update of %s to wpatrol %s failed: %s\n\n%s still runs %s. The update is tried again every day; to install it by hand:\n\n    sudo wpatrol self-update\n", m.Server, u.Latest, u.Failed, m.Server, u.Installed)
+		case u.Manual != "":
+			fmt.Fprintf(&b, "wpatrol %s is available; %s runs %s.\n\nIt is not installed automatically (update.auto: %s): read the release notes, then update with:\n\n    sudo wpatrol self-update\n", u.Latest, m.Server, u.Installed, u.Manual)
+		default:
+			fmt.Fprintf(&b, "wpatrol %s is available; %s runs %s.\n\nUpdate with:\n\n    sudo wpatrol self-update\n", u.Latest, m.Server, u.Installed)
+		}
 	} else if sum := m.Summary; sum != nil {
 		updateText, _ := sum.UpdateLine(m.Version)
 		fmt.Fprintf(&b, "%s\n\n%s\n", m.Headline(), updateText)
@@ -169,7 +178,7 @@ func emailBody(m Message) string {
 			fmt.Fprintf(&b, "%d check(s) excluded by the configuration (skip)\n", sum.Excluded)
 		}
 		if sum.BelowLevel > 0 {
-			fmt.Fprintf(&b, "%d finding(s) below level %d, not listed: wpatrol scan --level max shows them\n", sum.BelowLevel, m.Level)
+			fmt.Fprintf(&b, "%d finding(s) below level %d, not listed: %s --level max shows them\n", sum.BelowLevel, m.Level, m.fullReport())
 		}
 		if len(sum.Open) > 0 {
 			fmt.Fprintf(&b, "\nOpen problems (%s):\n", countSummary(sum.Open))
@@ -208,7 +217,7 @@ func emailBody(m Message) string {
 		if m.Resolved > 0 {
 			fmt.Fprintf(&b, "\n✅ %d previously reported problem(s) are no longer found.\n", m.Resolved)
 		}
-		b.WriteString("\nOnly new problems are listed. Run `wpatrol scan` on the server for the full report.\n")
+		fmt.Fprintf(&b, "\nOnly new problems are listed. Run `%s` on the server for the full report.\n", m.fullReport())
 	}
 	fmt.Fprintf(&b, "\n-- \n%s\n", m.signature(", "))
 	return b.String()

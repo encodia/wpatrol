@@ -2,8 +2,6 @@ package checks
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -13,7 +11,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/encodia/wpatrol/internal/discovery"
 	"github.com/encodia/wpatrol/internal/findings"
@@ -120,16 +117,8 @@ func (c *ContentMalware) ID() string { return "content-malware" }
 
 // cachePath returns the cache file of a site.
 func (c *ContentMalware) cachePath(site discovery.Site) string {
-	if c.dir == "" {
-		return ""
-	}
-	sum := sha256.Sum256([]byte(site.WebRoot))
-	return filepath.Join(c.dir, hex.EncodeToString(sum[:8])+".gob")
+	return siteCachePath(c.dir, site.WebRoot)
 }
-
-// cacheMaxAge is how long the cache of a site that is no longer scanned is
-// kept.
-const cacheMaxAge = 30 * 24 * time.Hour
 
 // Close removes the caches of sites not scanned for a month and the single
 // cache file of earlier versions. Failures only cost a re-read.
@@ -138,15 +127,7 @@ func (c *ContentMalware) Close() error {
 		return nil
 	}
 	os.Remove(filepath.Join(filepath.Dir(c.dir), "content-cache.gob"))
-	entries, err := os.ReadDir(c.dir)
-	if err != nil {
-		return nil
-	}
-	for _, e := range entries {
-		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > cacheMaxAge {
-			os.Remove(filepath.Join(c.dir, e.Name()))
-		}
-	}
+	pruneCaches(c.dir)
 	return nil
 }
 

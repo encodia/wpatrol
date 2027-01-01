@@ -118,7 +118,8 @@ func TestUserCrontab(t *testing.T) {
 			t.Errorf("crontab lacks %q:\n%s", want, ct.content)
 		}
 	}
-	if lines := InstalledUser(); len(lines) != 3 || !strings.Contains(lines[2], "wpatrol vulnerabilities update --quiet") {
+	if lines := InstalledUser(); len(lines) != 4 || !strings.Contains(lines[2], "wpatrol vulnerabilities update --quiet") ||
+		!strings.Contains(lines[3], "/home/me/.local/bin/wpatrol self-update --auto --color never") {
 		t.Errorf("installed: %v", lines)
 	}
 

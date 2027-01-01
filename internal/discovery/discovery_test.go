@@ -248,3 +248,23 @@ func TestReleasesWithoutCurrentAreAllScanned(t *testing.T) {
 		t.Fatalf("sites %+v, err %v", res.Sites, err)
 	}
 }
+
+// A Radicle site deployed with Deployer under a generic directory:
+// <site>/htdocs/releases/<n>/public. It is named after the site, not after
+// the release number.
+func TestDeployedComposerSiteName(t *testing.T) {
+	root := t.TempDir()
+	app := filepath.Join(root, "var", "www", "example-site", "htdocs")
+	proj := filepath.Join(app, "releases", "161")
+	touch(t, filepath.Join(proj, "composer.json"), `{"require":{"roots/acorn":"^5.0","roots/wordpress":"^6.8"}}`)
+	touch(t, filepath.Join(proj, "config", "theme.php"), "<?php\n")
+	touch(t, filepath.Join(proj, "public", "wp-config.php"), "<?php\n")
+	fakeContent(t, filepath.Join(proj, "public", "content"))
+	fakeCore(t, filepath.Join(proj, "public", "wp"), "6.8.3")
+	if err := os.Symlink(proj, filepath.Join(app, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if s := findOne(t, root); s.Name != "example-site" || s.ProjectRoot != proj {
+		t.Errorf("name = %q, project = %s", s.Name, s.ProjectRoot)
+	}
+}
