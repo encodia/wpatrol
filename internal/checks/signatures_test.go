@@ -154,6 +154,7 @@ func TestContentMalwareScripts(t *testing.T) {
 	write(t, p("uploads/2026/11/x.js"), ndsw) // uploads has its own check
 
 	fs, err := NewContentMalware(nil).Run(t.Context(), discovery.Site{WebRoot: "/srv/site", ContentDir: content})
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}

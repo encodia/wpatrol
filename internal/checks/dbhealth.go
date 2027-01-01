@@ -83,8 +83,8 @@ func (c *DBHealth) Run(ctx context.Context, site discovery.Site) ([]findings.Fin
 	}
 
 	var out []findings.Finding
-	add := func(sev findings.Severity, msg string) {
-		out = append(out, findings.Finding{Severity: sev, Check: c.ID(), Site: site.WebRoot, Message: msg})
+	add := func(sev findings.Severity, key, msg string) {
+		out = append(out, findings.Finding{Severity: sev, Check: c.ID(), Site: site.WebRoot, Key: key, Message: msg})
 	}
 	where := func(id int64) string {
 		if !sdb.multisite {
@@ -97,8 +97,9 @@ func (c *DBHealth) Run(ctx context.Context, site discovery.Site) ([]findings.Fin
 		}
 		return fmt.Sprintf(" of site %d", id)
 	}
-	// Messages carry only what stays the same during the day, so that a
-	// growth is notified once a day, not at every scan.
+	// The day is part of the key: a growth is notified once a day while it
+	// continues, not at every scan. Messages too carry only what stays the
+	// same during the day.
 	growth := func(key string, min int64, what, hint string) {
 		g, ok := dbhealth.Unusual(previous, key, sample.Counts[key], min, day)
 		if !ok {
@@ -108,7 +109,7 @@ func (c *DBHealth) Run(ctx context.Context, site discovery.Site) ([]findings.Fin
 		if g.Usual > 0 {
 			usual = "usually up to " + thousands(g.Usual) + " more per day"
 		}
-		add(findings.Medium, fmt.Sprintf("unusual growth of %s on %s: %s at the end of the previous day, %s. %s",
+		add(findings.Medium, "growth "+key+" "+today, fmt.Sprintf("unusual growth of %s on %s: %s at the end of the previous day, %s. %s",
 			what, today, thousands(g.Baseline), usual, hint))
 	}
 	growth("users", minUserGrowth, "users", "Mass registrations are usually spam bots: check the newest users, and turn off \"Anyone can register\" if the site does not need it")
@@ -130,7 +131,7 @@ func (c *DBHealth) Run(ctx context.Context, site discovery.Site) ([]findings.Fin
 	for _, name := range tables {
 		key := "size/" + name
 		if g, ok := dbhealth.Unusual(previous, key, sample.Counts[key], minTableGrowth, day); ok {
-			add(findings.Info, fmt.Sprintf("table %s grew unusually on %s: %s at the end of the previous day, usually up to %s more per day",
+			add(findings.Info, "growth "+key+" "+today, fmt.Sprintf("table %s grew unusually on %s: %s at the end of the previous day, usually up to %s more per day",
 				name, today, megabytes(g.Baseline), megabytes(g.Usual)))
 		}
 	}
@@ -143,17 +144,17 @@ func (c *DBHealth) Run(ctx context.Context, site discovery.Site) ([]findings.Fin
 			for _, o := range b.LargestAutoload {
 				names = append(names, o.Name)
 			}
-			add(findings.Low, fmt.Sprintf("autoloaded options%s take %s, loaded on every page (WordPress recommends under 800 KB); the largest: %s. Set autoload to off for the ones not needed everywhere, or remove the options of plugins no longer installed",
+			add(findings.Low, fmt.Sprintf("autoload %d", id), fmt.Sprintf("autoloaded options%s take %s, loaded on every page (WordPress recommends under 800 KB); the largest: %s. Set autoload to off for the ones not needed everywhere, or remove the options of plugins no longer installed",
 				w, sizeBucket(b.AutoloadBytes), strings.Join(names, ", ")))
 		}
 		if b.ExpiredTransients > transientsLimit {
-			add(findings.Low, fmt.Sprintf("%s expired transients%s left in the options: WordPress removes them only when they are read. Delete them (wp transient delete --expired) and check that WP-Cron runs",
+			add(findings.Low, fmt.Sprintf("transients %d", id), fmt.Sprintf("%s expired transients%s left in the options: WordPress removes them only when they are read. Delete them (wp transient delete --expired) and check that WP-Cron runs",
 				countBucket(b.ExpiredTransients), w))
 		}
 		if b.Actions != nil {
 			done := b.Actions["complete"] + b.Actions["failed"] + b.Actions["canceled"]
 			if done > actionsLimit {
-				add(findings.Low, fmt.Sprintf("%s completed, failed or canceled actions in the Action Scheduler queue%s (WooCommerce and other plugins): they slow down every queue run. Delete the old ones (WooCommerce → Status → Scheduled Actions, or wp action-scheduler clean) and shorten the retention (action_scheduler_retention_period)",
+				add(findings.Low, fmt.Sprintf("actions %d", id), fmt.Sprintf("%s completed, failed or canceled actions in the Action Scheduler queue%s (WooCommerce and other plugins): they slow down every queue run. Delete the old ones (WooCommerce → Status → Scheduled Actions, or wp action-scheduler clean) and shorten the retention (action_scheduler_retention_period)",
 					countBucket(done), w))
 			}
 		}
@@ -164,7 +165,7 @@ func (c *DBHealth) Run(ctx context.Context, site discovery.Site) ([]findings.Fin
 			}
 		}
 		if revisions > revisionsLimit && revisions > 3*b.Published() {
-			add(findings.Low, fmt.Sprintf("%s revisions%s, more than three per published post or page: limit them with define('WP_POST_REVISIONS', 10) and delete the old ones (wp post delete $(wp post list --post_type=revision --format=ids))",
+			add(findings.Low, fmt.Sprintf("revisions %d", id), fmt.Sprintf("%s revisions%s, more than three per published post or page: limit them with define('WP_POST_REVISIONS', 10) and delete the old ones (wp post delete $(wp post list --post_type=revision --format=ids))",
 				countBucket(revisions), w))
 		}
 	}
@@ -184,7 +185,7 @@ func (c *DBHealth) Run(ctx context.Context, site discovery.Site) ([]findings.Fin
 		if n := hist.Orphans[k]; n > orphansLimit {
 			blog, table, _ := strings.Cut(k, "/")
 			id, _ := strconv.ParseInt(blog, 10, 64)
-			add(findings.Low, fmt.Sprintf("%s rows of %s%s belong to deleted content (orphans): delete them with a database cleanup plugin or a query, after a backup",
+			add(findings.Low, "orphans "+k, fmt.Sprintf("%s rows of %s%s belong to deleted content (orphans): delete them with a database cleanup plugin or a query, after a backup",
 				countBucket(n), table, where(id)))
 		}
 	}

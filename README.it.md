@@ -886,7 +886,7 @@ Policy IAM minima:
 SES si può usare anche tramite SMTP, con il canale `email`: host `email-smtp.<regione>.amazonaws.com`, porta 587 e le credenziali SMTP generate dalla console di SES.
 
 Come funziona:
-- **Ogni problema viene notificato una sola volta.** wpatrol ricorda cosa ha già inviato in `/var/lib/wpatrol/state.json` e alle esecuzioni successive manda solo le novità, più il numero di problemi nel frattempo risolti.
+- **Ogni problema viene notificato una sola volta.** wpatrol ricorda cosa ha già inviato in `/var/lib/wpatrol/state.json` e alle esecuzioni successive manda solo le novità, più il numero di problemi nel frattempo risolti. Un problema resta lo stesso quando cambiano solo i dettagli: una vulnerabilità nota in più nello stesso plugin, un dump che è cresciuto. Viene notificato di nuovo quando diventa **più grave** di quanto sia mai stato.
 - **Se l'invio fallisce non si perde nulla.** Lo stato viene salvato solo quando tutti i canali hanno ricevuto il messaggio, quindi alla prossima esecuzione i problemi vengono notificati di nuovo.
 - **Livello e soglia.** Vengono notificati i problemi mostrati al [livello](#livelli) scelto. `notify.min_severity` (default `info`, cioè nessun filtro in più) può escludere anche i meno gravi tra questi. Con `notify.report_unchecked` (default attivo) vengono notificati anche i controlli che non è stato possibile eseguire.
 - **Nessun falso "risolto".** Se un controllo fallisce su un sito, per esempio per un errore di rete, i problemi già notificati per quel controllo non vengono considerati risolti.
@@ -932,11 +932,11 @@ events:
 A ogni scansione wpatrol aggiunge al file un oggetto JSON per riga:
 
 - `scan`: il riepilogo della scansione (siti, problemi per gravità, controlli non riusciti, durata). Se smette di arrivare, wpatrol non sta girando;
-- `finding.new` e `finding.resolved`: un problema nuovo o scomparso, con gravità, controllo, sito, percorso e messaggio;
+- `finding.new` e `finding.resolved`: un problema nuovo o scomparso, con gravità, controllo, sito, percorso e messaggio. `id` è lo stesso in tutti gli eventi di un problema, nell'output JSON e nei report. Un problema che diventa più grave è di nuovo un `finding.new`, con lo stesso `id` e il `first_seen` originale;
 - `unchecked.new` e `unchecked.resolved`: un controllo che non è riuscito a girare su un sito, o che ha ripreso a funzionare.
 
 ```json
-{"timestamp":"2026-11-12T03:17:42+01:00","app":"wpatrol","server":"web-01","version":"0.9.0","event":"finding.new","severity":"critical","check":"uploads-php","site":"/home/acme/webapps/shop","site_name":"shop","path":"/home/acme/webapps/shop/wp-content/uploads/2026/11/x.php","message":"PHP file in uploads","first_seen":"2026-11-12T03:17:42+01:00"}
+{"timestamp":"2026-11-12T03:17:42+01:00","app":"wpatrol","server":"web-01","version":"0.9.0","event":"finding.new","id":"3f1c9a5be07d42c68b1e90af","severity":"critical","check":"uploads-php","site":"/home/acme/webapps/shop","site_name":"shop","path":"/home/acme/webapps/shop/wp-content/uploads/2026/11/x.php","message":"PHP file in uploads","first_seen":"2026-11-12T03:17:42+01:00"}
 ```
 
 - **Tutte le gravità**, non solo quelle notificate: i filtri si fanno nel SIEM. I problemi già noti non vengono ripetuti, come per le notifiche, ma in modo indipendente da esse: lo stato è in `events-state.json` nella cartella di stato. Un problema di un controllo che non è riuscito a girare non viene dato per risolto.

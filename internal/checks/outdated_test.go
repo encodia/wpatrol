@@ -58,6 +58,7 @@ func TestOutdated(t *testing.T) {
 	c.now = func() time.Time { return time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC) }
 	site := discovery.Site{Name: "shop", WebRoot: root, CoreDir: root, ContentDir: content, Version: "6.4.2"}
 	fs, err := c.Run(context.Background(), site)
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,6 +81,7 @@ func TestOutdated(t *testing.T) {
 	// Another site, served by PHP 8.2 (by its path): its end is near.
 	site.Name, site.Version = "other", "7.1.4"
 	fs, _ = c.Run(context.Background(), site)
+	identified(t, fs)
 	if got := messagesOf(fs); !strings.Contains(got, "low PHP 8.2, which runs this site, stops receiving security fixes on 2026-12-31") || strings.Contains(got, "WordPress") {
 		t.Errorf("other site:\n%s", got)
 	}

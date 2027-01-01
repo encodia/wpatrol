@@ -92,6 +92,7 @@ func TestContentMalwareScan(t *testing.T) {
 	site := discovery.Site{WebRoot: "/srv/site", ContentDir: content}
 	check := NewContentMalware(env)
 	fs, err := check.Run(context.Background(), site)
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,6 +120,7 @@ func TestContentMalwareScan(t *testing.T) {
 	defer func() { readForScan = readHeadTail }()
 	check = NewContentMalware(env)
 	fs2, _ := check.Run(context.Background(), site)
+	identified(t, fs2)
 	if reads != 0 || len(fs2) != len(fs) {
 		t.Errorf("cached run: %d reads, %d findings (want 0 reads, %d findings)", reads, len(fs2), len(fs))
 	}
@@ -129,6 +131,7 @@ func TestContentMalwareScan(t *testing.T) {
 	f.WriteString("\n@eval($_POST['x']);\n")
 	f.Close()
 	fs3, _ := check.Run(context.Background(), site)
+	identified(t, fs3)
 	check.Close()
 	if reads != 1 || len(fs3) != len(fs)+1 {
 		t.Errorf("after the change: %d reads, findings:\n%s", reads, messages(fs3))
@@ -142,6 +145,7 @@ func TestLargeFileHeadAndTail(t *testing.T) {
 	write(t, filepath.Join(content, "plugins", "lib", "big2.php"), "<?php @eval(base64_decode('x'));\n"+big)
 	check := NewContentMalware(nil)
 	fs, err := check.Run(context.Background(), discovery.Site{WebRoot: "/srv/site", ContentDir: content})
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,6 +171,7 @@ func TestComposerProjects(t *testing.T) {
 	bedrock := discovery.Site{ProjectRoot: proj, WebRoot: web, CoreDir: core, ContentDir: filepath.Join(web, "app"), Layout: discovery.LayoutBedrock, Version: "6.8.3"}
 
 	fs, err := NewCoreIntegrity(env).Run(context.Background(), bedrock)
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,6 +179,7 @@ func TestComposerProjects(t *testing.T) {
 		t.Errorf("web root: expected one high finding for shell.php:\n%s", messages(fs))
 	}
 	fs, err = NewContentMalware(nil).Run(context.Background(), bedrock)
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,6 +196,7 @@ func TestComposerProjects(t *testing.T) {
 	write(t, filepath.Join(proj, "storage", "framework", "views", "abc.php"), "<?php @eval(base64_decode('cached'));")
 	radicle := discovery.Site{ProjectRoot: proj, WebRoot: pub, CoreDir: filepath.Join(pub, "wp"), ContentDir: filepath.Join(pub, "content"), Layout: discovery.LayoutRadicle}
 	fs, err = NewContentMalware(nil).Run(context.Background(), radicle)
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}

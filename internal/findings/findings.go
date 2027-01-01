@@ -68,6 +68,14 @@ type Finding struct {
 	// Category is what the finding is about; it decides, with the
 	// severity, the level at which it is shown.
 	Category Category `json:"category,omitempty"`
+	// ID is the identity of the problem (see Identity), set when the
+	// checks have run.
+	ID string `json:"id,omitempty"`
+	// Key tells the problem from the others of the same check, site and
+	// path: a plugin, a constant, a login. It must not change while the
+	// problem stays the same, so no counts, sizes or versions, and it must
+	// change when there is something new to look at.
+	Key string `json:"-"`
 }
 
 // CheckError records a check that could not run on a site. It is not a

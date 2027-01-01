@@ -37,6 +37,7 @@ func TestVulnerabilitiesCheck(t *testing.T) {
 	env := &Env{StateDir: t.TempDir(), WordfenceKey: "k", WordfenceFeedURL: srv.URL}
 	check := NewVulnerabilities(env)
 	fs, err := check.Run(context.Background(), discovery.Site{WebRoot: "/srv/site", ContentDir: content})
+	identified(t, fs)
 	if err != nil {
 		t.Fatal(err)
 	}

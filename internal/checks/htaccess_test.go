@@ -150,7 +150,7 @@ func TestHtaccessThreats(t *testing.T) {
 	}
 	r := reviewerFor("www.example.com", "shop.example.net", "other-site.example")
 	for _, c := range cases {
-		got, sev, _ := r.threats([]byte(c.content))
+		got, _, sev, _ := r.threats([]byte(c.content))
 		if got != "" && sev != findings.High {
 			t.Errorf("%s: severity %s, want high", c.name, sev)
 		}
@@ -165,14 +165,14 @@ func TestHtaccessThreats(t *testing.T) {
 	// Without the address of the site the condition decides, and the finding
 	// says so.
 	unknown := reviewerFor()
-	got, sev, _ := unknown.threats([]byte("RewriteCond %{HTTP_REFERER} google\nRewriteRule .* https://example.com/"))
+	got, _, sev, _ := unknown.threats([]byte("RewriteCond %{HTTP_REFERER} google\nRewriteRule .* https://example.com/"))
 	if sev != findings.Medium || !strings.Contains(got, "could not be read") {
 		t.Errorf("unknown address: %s %q", sev, got)
 	}
-	if got, sev, _ := unknown.threats([]byte("RewriteCond %{HTTP_REFERER} google\nRewriteRule .* https://example.com/\nphp_value auto_prepend_file /x.php")); sev != findings.High {
+	if got, _, sev, _ := unknown.threats([]byte("RewriteCond %{HTTP_REFERER} google\nRewriteRule .* https://example.com/\nphp_value auto_prepend_file /x.php")); sev != findings.High {
 		t.Errorf("unknown address and another directive: %s %q", sev, got)
 	}
-	if got, _, _ := unknown.threats([]byte("RewriteCond %{HTTP_REFERER} facebook\nRewriteRule .* https://example.com/")); got != "" {
+	if got, _, _, _ := unknown.threats([]byte("RewriteCond %{HTTP_REFERER} facebook\nRewriteRule .* https://example.com/")); got != "" {
 		t.Errorf("unknown address, no search engine: %q", got)
 	}
 }
@@ -272,7 +272,7 @@ func TestHtaccessEvasions(t *testing.T) {
 		"<If \"%{tolower:%{HTTP_REFERER}} =~ /google/\">\nRedirect / http://evil.example/\n</If>",
 		"<If \"'https://www.google.de/' == %{HTTP_REFERER}\">\nRedirect / http://evil.example/\n</If>",
 	} {
-		if got, sev, _ := r.threats([]byte(content)); got == "" || sev != findings.High {
+		if got, _, sev, _ := r.threats([]byte(content)); got == "" || sev != findings.High {
 			t.Errorf("not reported (%s): %.300q", sev, content)
 		}
 	}
@@ -324,7 +324,7 @@ func TestHtaccessLegitimate(t *testing.T) {
 		"RewriteCond %{HTTP_USER_AGENT} Mobile|Android|Silk/|Kindle|Opera\\ Mini [NC]\nRewriteRule .* - [E=Cache-Control:vary=%{ENV:LSCACHE_VARY_VALUE}+ismobile]",
 		"RewriteCond %{HTTP_REFERER} (google\\.com|yahoo\\.com|bing\\.com) [NC]\nRewriteRule .* - [E=W3TC_REF:_search_engines]\nRewriteRule ^old$ https://x.example/ [R]",
 	} {
-		if got, _, _ := r.threats([]byte(content)); got != "" {
+		if got, _, _, _ := r.threats([]byte(content)); got != "" {
 			t.Errorf("reported %q: %q", got, content)
 		}
 	}
@@ -336,7 +336,7 @@ func TestHtaccessUnclear(t *testing.T) {
 	r := reviewerFor("example.com")
 	for _, c := range []string{`%{HTTP_REFERER} (?(?=x)y|z)`, `%{HTTP_REFERER} \p{L}oo`, `%{HTTP_REFERER} (x)\1`, `%{HTTP_REFERER} >https://www.goo`,
 		`%{HTTP_USER_AGENT} "(?x) g o o"`, `expr "%{HTTP_REFERER} =~ /zz&&|google/"`} {
-		got, sev, _ := r.threats([]byte("RewriteCond " + c + "\nRewriteRule .* http://evil.example/"))
+		got, _, sev, _ := r.threats([]byte("RewriteCond " + c + "\nRewriteRule .* http://evil.example/"))
 		if sev != findings.Medium || !strings.Contains(got, "could not be understood") || strings.Contains(got, "search engines") {
 			t.Errorf("%s: %s %q", c, sev, got)
 		}
@@ -348,13 +348,13 @@ func TestHtaccessUnclear(t *testing.T) {
 func TestHtaccessMessageLimits(t *testing.T) {
 	r := reviewerFor("example.com")
 	ext := strings.Repeat("x", 199)
-	got, _, _ := r.threats([]byte("AddHandler php-script" + strings.Repeat(" ."+ext, 10) +
+	got, _, _, _ := r.threats([]byte("AddHandler php-script" + strings.Repeat(" ."+ext, 10) +
 		"\nphp_value auto_prepend_file /" + ext + "\nphp_value auto_append_file /" + ext +
 		strings.Repeat("\nAddHandler php-script .jpg\nSetHandler php-"+ext, 5)))
 	if n := len([]rune(got)); n == 0 || n > maxHtaccessMessage+120 {
 		t.Errorf("message of %d characters", n)
 	}
-	got, _, _ = r.threats([]byte("php_value auto_prepend_file /a\u202eb\u2028c\u200bd.php"))
+	got, _, _, _ = r.threats([]byte("php_value auto_prepend_file /a\u202eb\u2028c\u200bd.php"))
 	if !strings.Contains(got, "/abcd.php") {
 		t.Errorf("characters to drop: %q", got)
 	}
@@ -409,6 +409,7 @@ func TestHtaccessGroups(t *testing.T) {
 	check := func(c Check, want ...string) {
 		t.Helper()
 		fs, err := c.Run(context.Background(), site)
+		identified(t, fs)
 		if err != nil || len(fs) != len(want) {
 			t.Fatalf("%s: %v\n%s", c.ID(), err, messages(fs))
 		}
@@ -448,6 +449,7 @@ func TestHtaccessSkippedDirectories(t *testing.T) {
 	}
 	write(t, filepath.Join(site.ContentDir, "plugins", "xyz", "x.php"), "<?php @eval(base64_decode('...'));")
 	fs, err := NewContentMalware(nil).Run(context.Background(), site)
+	identified(t, fs)
 	if err != nil || len(fs) != 5 {
 		t.Errorf("expected 4 .htaccess files and the plugin after them: %v\n%s", err, messages(fs))
 	}
@@ -502,6 +504,7 @@ func TestUploadsInterrupted(t *testing.T) {
 	u := NewUploadsPHP(env)
 	run := func(ctx context.Context) int {
 		fs, _ := u.Run(ctx, site)
+		identified(t, fs)
 		// As if the last complete check had been later than the file.
 		state := loadUploadsState(siteCachePath(u.dir, site.WebRoot))
 		state.Checked = time.Now().Add(time.Hour).UnixNano()

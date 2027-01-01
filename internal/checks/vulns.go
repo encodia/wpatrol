@@ -146,7 +146,7 @@ func describeVulns(sw vulns.Software, list []vulns.Vuln) (findings.Finding, stri
 	} else {
 		b.WriteString("No fixed version for at least one of them: remove or replace it.")
 	}
-	return findings.Finding{Severity: severityOf(worst), Path: sw.Path, Message: b.String()}, worst.URL()
+	return findings.Finding{Severity: severityOf(worst), Key: sw.Kind + " " + sw.Slug, Path: sw.Path, Message: b.String()}, worst.URL()
 }
 
 // fixVersion is the lowest version that fixes every vulnerability: for each

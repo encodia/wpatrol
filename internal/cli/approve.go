@@ -105,7 +105,7 @@ func newApproveCmd() *cobra.Command {
 				} else if changes := checks.URLChanges(rec.URLs, urls, nil); len(changes) > 0 {
 					p.urls = urls
 					for _, c := range changes {
-						p.lines = append(p.lines, "  "+out.severity(findings.High)+" "+c)
+						p.lines = append(p.lines, "  "+out.severity(findings.High)+" "+c.Message)
 					}
 				}
 				// Scheduled events.

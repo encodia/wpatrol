@@ -85,7 +85,7 @@ func TestHTTPReview(t *testing.T) {
 	check.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 	f := func(sev findings.Severity, check, path string) findings.Finding {
-		return findings.Finding{Severity: sev, Check: check, Site: root, Path: path, Message: "m"}
+		return findings.Finding{Severity: sev, Check: check, Site: root, Path: path, Key: "k", Message: "m"}
 	}
 	earlier := []findings.Finding{
 		f(findings.High, "sensitive-files", p("dump.sql")),
@@ -99,6 +99,7 @@ func TestHTTPReview(t *testing.T) {
 		f(findings.Low, "sensitive-files", "/elsewhere/dump.sql"),
 	}
 	out, err := check.Review(context.Background(), site, earlier)
+	identified(t, out)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +155,7 @@ func TestHTTPReviewSafeDefaults(t *testing.T) {
 	write(t, filepath.Join(content, "themes", "theme", "style.css"), "/* Theme Name: Theme */")
 	write(t, filepath.Join(root, "dump.sql"), "-- MySQL dump")
 	site := discovery.Site{WebRoot: root, ContentDir: content}
-	earlier := []findings.Finding{{Severity: findings.High, Check: "sensitive-files", Site: root, Path: filepath.Join(root, "dump.sql"), Message: "m"}}
+	earlier := []findings.Finding{{Severity: findings.High, Check: "sensitive-files", Site: root, Path: filepath.Join(root, "dump.sql"), Key: "k", Message: "m"}}
 
 	// The address serves another installation: nothing is lowered.
 	other := t.TempDir()
@@ -164,6 +165,7 @@ func TestHTTPReviewSafeDefaults(t *testing.T) {
 	check := &HTTPCheck{client: srv.Client(), userAgent: "test",
 		siteURL: func(context.Context, discovery.Site) (string, error) { return srv.URL, nil }}
 	out, err := check.Review(context.Background(), site, earlier)
+	identified(t, out)
 	if err == nil || !strings.Contains(err.Error(), "does not serve this installation") {
 		t.Errorf("err = %v", err)
 	}
@@ -191,6 +193,7 @@ func TestHTTPReviewSafeDefaults(t *testing.T) {
 	check = &HTTPCheck{client: srv.Client(), userAgent: "test",
 		siteURL: func(context.Context, discovery.Site) (string, error) { return srv.URL, nil }}
 	out, err = check.Review(context.Background(), site, nil)
+	identified(t, out)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,6 +247,7 @@ func TestHTTPNoProbesByDefault(t *testing.T) {
 	check.client, check.pause = srv.Client(), 0
 	check.siteURL = func(context.Context, discovery.Site) (string, error) { return srv.URL, nil }
 	out, err := check.Review(context.Background(), site, nil)
+	identified(t, out)
 	if err != nil {
 		t.Fatal(err)
 	}

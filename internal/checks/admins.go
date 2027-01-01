@@ -56,29 +56,29 @@ func (c *AdminUsers) Run(ctx context.Context, site discovery.Site) ([]findings.F
 	if err != nil {
 		return nil, err
 	}
-	add := func(sev findings.Severity, msg string) findings.Finding {
-		return findings.Finding{Severity: sev, Check: c.ID(), Site: site.WebRoot, Message: msg}
+	add := func(sev findings.Severity, key, msg string) findings.Finding {
+		return findings.Finding{Severity: sev, Check: c.ID(), Site: site.WebRoot, Key: key, Message: msg}
 	}
-	key := admins.Key(site)
-	rec, ok := c.store.Get(key)
+	siteKey := admins.Key(site)
+	rec, ok := c.store.Get(siteKey)
 	var out []findings.Finding
 	switch {
 	case !ok:
-		c.store.Set(key, admins.Record{Approved: snap, ApprovedAt: time.Now(), Initial: true})
-		out = append(out, add(findings.Medium, initialMessage(snap)))
+		c.store.Set(siteKey, admins.Record{Approved: snap, ApprovedAt: time.Now(), Initial: true})
+		out = append(out, add(findings.Medium, "first check", initialMessage(snap)))
 	default:
 		// References recorded before application passwords were checked
 		// take the current ones: they are not new.
 		if !rec.Approved.AppPasswordsKnown && snap.AppPasswordsKnown {
 			rec.Approved.AppPasswords, rec.Approved.AppPasswordsKnown = snap.AppPasswords, true
-			c.store.Set(key, rec)
+			c.store.Set(siteKey, rec)
 		}
 		for _, ch := range admins.Diff(rec.Approved, snap) {
-			out = append(out, add(ch.Severity, ch.Message+" (approve with: wpatrol approve "+site.Name+")"))
+			out = append(out, add(ch.Severity, ch.Key, ch.Message+" (approve with: wpatrol approve "+site.Name+")"))
 		}
 	}
 	if f, ok := withoutTwoFactor(snap); ok {
-		out = append(out, add(findings.Low, f))
+		out = append(out, add(findings.Low, "two-factor", f))
 	}
 	return out, nil
 }

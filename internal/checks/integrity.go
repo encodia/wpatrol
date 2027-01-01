@@ -319,13 +319,13 @@ func (c *PluginIntegrity) compareOfficial(ctx context.Context, site discovery.Si
 			modified = append(modified, rel)
 		}
 	}
-	add := func(sev findings.Severity, list []string, msg string) []findings.Finding {
-		return c.report(site, cp, sev, list, msg)
+	add := func(sev findings.Severity, key string, list []string, msg string) []findings.Finding {
+		return c.report(site, cp, sev, key, list, msg)
 	}
 	var out []findings.Finding
-	out = append(out, add(findings.Critical, modified, "file differs from the official release on wordpress.org")...)
-	out = append(out, add(findings.High, added, "PHP file not in the official release on wordpress.org")...)
-	out = append(out, add(findings.High, modifiedJS, "JavaScript file differs from the official release on wordpress.org")...)
+	out = append(out, add(findings.Critical, "modified", modified, "file differs from the official release on wordpress.org")...)
+	out = append(out, add(findings.High, "added", added, "PHP file not in the official release on wordpress.org")...)
+	out = append(out, add(findings.High, "modified", modifiedJS, "JavaScript file differs from the official release on wordpress.org")...)
 	return out
 }
 
@@ -353,16 +353,18 @@ func (c *PluginIntegrity) compareBaseline(site discovery.Site, cp component, bas
 	}
 	since := ref.Recorded.Local().Format("2006-01-02")
 	hint := " (approve with: wpatrol approve " + site.Name + ")"
+	// The date of the reference is part of the keys: after an approval, a
+	// new change is a new problem.
 	var out []findings.Finding
-	out = append(out, c.report(site, cp, findings.High, changed, "file changed since "+since+" without a new version or deploy"+hint)...)
-	out = append(out, c.report(site, cp, findings.High, added, "PHP file added since "+since+" without a new version or deploy"+hint)...)
-	out = append(out, c.report(site, cp, findings.Medium, changedJS, "JavaScript file changed or added since "+since+" without a new version or deploy"+hint)...)
+	out = append(out, c.report(site, cp, findings.High, "changed since "+since, changed, "file changed since "+since+" without a new version or deploy"+hint)...)
+	out = append(out, c.report(site, cp, findings.High, "added since "+since, added, "PHP file added since "+since+" without a new version or deploy"+hint)...)
+	out = append(out, c.report(site, cp, findings.Medium, "changed since "+since, changedJS, "JavaScript file changed or added since "+since+" without a new version or deploy"+hint)...)
 	return out
 }
 
 // report makes one finding per file, up to perComponent, then one for the
 // rest.
-func (c *PluginIntegrity) report(site discovery.Site, cp component, sev findings.Severity, rels []string, msg string) []findings.Finding {
+func (c *PluginIntegrity) report(site discovery.Site, cp component, sev findings.Severity, key string, rels []string, msg string) []findings.Finding {
 	sort.Strings(rels)
 	dir := cp.path
 	if info, err := os.Stat(cp.path); err == nil && !info.IsDir() {
@@ -372,11 +374,12 @@ func (c *PluginIntegrity) report(site discovery.Site, cp component, sev findings
 	for i, rel := range rels {
 		if i == perComponent {
 			out = append(out, findings.Finding{Severity: sev, Check: c.ID(), Site: site.WebRoot, Path: cp.path,
+				Key:     moreKey(c.ID(), key+" "+sev.String(), len(rels)-perComponent),
 				Message: fmt.Sprintf("%s: %d more files: %s", cp.label(), len(rels)-perComponent, msg)})
 			break
 		}
 		out = append(out, findings.Finding{Severity: sev, Check: c.ID(), Site: site.WebRoot,
-			Path: filepath.Join(dir, filepath.FromSlash(rel)), Message: cp.label() + ": " + msg})
+			Path: filepath.Join(dir, filepath.FromSlash(rel)), Key: key, Message: cp.label() + ": " + msg})
 	}
 	return out
 }
