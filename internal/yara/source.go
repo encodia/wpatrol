@@ -135,7 +135,7 @@ func trusted(p string) error {
 		if err != nil {
 			return err
 		}
-		uid, gid, known := owner(info)
+		uid, known := owner(info)
 		if known && uid != 0 {
 			return fmt.Errorf("%s: owned by user %d and not by root: rules read by root must be in directories of root", cur, uid)
 		}
@@ -154,7 +154,9 @@ func trusted(p string) error {
 			continue
 		}
 		perm := info.Mode().Perm()
-		others := perm&0o002 != 0 || perm&0o020 != 0 && !(known && gid == 0)
+		// Also with the group of root: with an ACL the bits of the group say
+		// what any user of the ACL may do.
+		others := perm&0o022 != 0
 		// In a sticky directory such as /tmp others cannot replace what
 		// belongs to root, but they could add to the rules.
 		if others && !(len(todo) > 0 && info.IsDir() && info.Mode()&fs.ModeSticky != 0) {

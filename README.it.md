@@ -469,7 +469,7 @@ malware_rules:
 - **wpatrol si fida il meno possibile dei file delle regole**, perché li scrivono altri:
   - Le cartelle e gli `include` portano solo a file `.yar` e `.yara` dentro `paths`, anche passando per link simbolici.
   - Quando wpatrol gira come root, tutto ciò che porta a un file di regole (le cartelle a partire da `/`, i link, il file) deve appartenere a root e non essere scrivibile da altri; altrimenti il file viene rifiutato. Le regole quindi non possono stare nella home di un utente, e un job che le aggiorna deve girare come root.
-  - Le regole molto più grandi di qualunque regola reale vengono saltate. Su un file che richiede alle regole più di 10 secondi vengono usate solo le firme integrate: la scansione lo dice, e la successiva riprova. Dopo 20 file così le regole vengono spente per il resto della scansione.
+  - Le regole molto più grandi di qualunque regola reale vengono saltate, oppure viene saltato tutto il file, se non si può leggere oltre. La lettura delle regole può durare al massimo un minuto. Su un file che richiede alle regole più di 10 secondi vengono usate solo le firme integrate. Le regole hanno 15 minuti per ogni sito e un'ora per tutta la scansione: su un server con moltissimi file le prime scansioni possono non bastare. I file rimasti fuori vengono segnalati nell'errore di `content-malware`, e la scansione successiva riprende da lì.
 
 **Falsi positivi.** Le regole generiche (codice "sospetto", offuscamento) segnalano molti plugin legittimi. Prima di usare una raccolta, provala su una cartella di plugin e temi diffusi: ogni corrispondenza fa fallire il test.
 
@@ -482,10 +482,10 @@ Su WordPress 7.2 con 11 plugin diffusi (WooCommerce, Elementor, Yoast SEO, Jetpa
 | Raccolta | Regole caricate | Saltate | File segnalati | Prima scansione | Memoria |
 |---|---|---|---|---|---|
 | nessuna | | | 0 | 3 s | 34 MB |
-| [YARA Forge](https://github.com/YARAHQ/yara-forge) core | 4.797 | 290 | 0 | 17 s | 111 MB |
-| [signature-base](https://github.com/Neo23x0/signature-base) `thor-webshells.yar` | 624 | 0 | 0 | 5 s | 43 MB |
-| signature-base `gen_webshells.yar` | 40 | 19 | 0 | 9 s | 46 MB |
-| [php-malware-finder](https://github.com/jvoisin/php-malware-finder) `php.yar` | 10 | 0 | 279 | 45 s | 41 MB |
+| [YARA Forge](https://github.com/YARAHQ/yara-forge) core | 4.797 | 290 | 0 | 17 s | 114 MB |
+| [signature-base](https://github.com/Neo23x0/signature-base) `thor-webshells.yar` | 624 | 0 | 0 | 4 s | 41 MB |
+| signature-base `gen_webshells.yar` | 40 | 19 | 0 | 5 s | 39 MB |
+| [php-malware-finder](https://github.com/jvoisin/php-malware-finder) `php.yar` | 10 | 0 | 279 | 38 s | 41 MB |
 
 Le regole di php-malware-finder sono generiche per scelta (`NonPrintableChars` da sola segnala 128 file, `ObfuscatedPhp` 105): con wpatrol diventano falsi positivi a ogni scansione.
 

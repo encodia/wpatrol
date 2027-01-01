@@ -13,7 +13,7 @@ import (
 // engineFingerprint is, for the current EngineVersion, the fingerprint of
 // the code of this package.
 var engineFingerprint = map[string]string{
-	"1": "34908abcc9ffd677",
+	"2": "d9b0d9b76b79c627",
 }
 
 // TestEngineVersionFollowsCode fails when this package changes without a new

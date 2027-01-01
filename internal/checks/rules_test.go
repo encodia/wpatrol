@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/encodia/wpatrol/internal/discovery"
 	"github.com/encodia/wpatrol/internal/findings"
@@ -254,20 +255,42 @@ func TestMostSevereRuleWins(t *testing.T) {
 	}
 }
 
-// Rules that take too long are turned off for the rest of the scan, and the
-// scan says it.
-func TestSlowRulesAreTurnedOff(t *testing.T) {
-	content := t.TempDir()
-	for i := range maxSlowFiles + 5 {
-		write(t, filepath.Join(content, "plugins/a", strings.Repeat("x", i+1)+".php"), "<?php")
-	}
+// The time of the rules is limited in a site and in the scan: a site with
+// slow files does not take the rules away from the others.
+func TestRulesTimeIsLimited(t *testing.T) {
+	defer func(site, scan time.Duration) { maxSiteRules, maxScanRules = site, scan }(maxSiteRules, maxScanRules)
+	maxSiteRules, maxScanRules = 20*time.Millisecond, 45*time.Millisecond
 	calls := 0
-	runRules = func(*yara.Rules, context.Context, yara.File) (int, error) { calls++; return -1, yara.ErrLimit }
+	runRules = func(*yara.Rules, context.Context, yara.File) (int, error) {
+		calls++
+		time.Sleep(10 * time.Millisecond)
+		return -1, yara.ErrLimit
+	}
 	defer func() { runRules = (*yara.Rules).Match }()
-	env := &Env{MalwareRules: loadTestRules(t, testRules)}
-	_, err := NewContentMalware(env).Run(t.Context(), discovery.Site{WebRoot: "/srv/site", ContentDir: content})
-	if calls != maxSlowFiles || err == nil || !strings.Contains(err.Error(), "25 files checked only") {
-		t.Errorf("%d calls, %v", calls, err)
+	check := NewContentMalware(&Env{MalwareRules: loadTestRules(t, testRules)})
+	for i, want := range []string{"rules take too long", "rules take too long", "rules take too long", "in this scan"} {
+		content := t.TempDir()
+		for n := range 10 {
+			write(t, filepath.Join(content, "plugins/a", strings.Repeat("x", n+1)+".php"), "<?php")
+		}
+		calls = 0
+		_, err := check.Run(t.Context(), discovery.Site{WebRoot: "/srv/site", ContentDir: content})
+		if err == nil || !strings.Contains(err.Error(), "10 files checked only") || !strings.Contains(err.Error(), want) {
+			t.Errorf("site %d: %v", i, err)
+		}
+		if i == 1 && calls == 0 || calls > 2 || i == 3 && calls != 0 {
+			t.Errorf("site %d: %d calls", i, calls)
+		}
+	}
+}
+
+// A change of severities may change the rule to report.
+func TestRuleOrderIsInTheCacheVersion(t *testing.T) {
+	a := NewContentMalware(&Env{MalwareRules: loadTestRules(t, testRules)})
+	before := a.cacheVersion()
+	a.rules.Prioritise(func(r *yara.Rule) int { return len(r.Name) })
+	if a.cacheVersion() == before {
+		t.Error("the cache ignores the order of the rules")
 	}
 }
 

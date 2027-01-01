@@ -54,7 +54,7 @@ func TestAgainstYARA(t *testing.T) {
 			case 2:
 				kind = "regex"
 				str = "/" + several(2, 5, func() string {
-					return pick("a", "b", "A", ".", "[^a]", `\W`, `\w`, "[a-b]", "(a|bA)", " ", `\xc3`, `[^\x00-\x7f]`) + pick("", "", "", "+", "{1,3}", "{2}")
+					return pick("a", "b", "A", ".", "[^a]", `\W`, `\w`, "[a-b]", "(a|bA)", " ", `\xc3`, `[^\x00-\x7f]`, `[\xa0-\xc4]`, `\xe3`) + pick("", "", "", "+", "{1,3}", "{2}")
 				}) + "/" + pick("", "i", "s", " nocase")
 			}
 			kinds = append(kinds, kind)
@@ -70,7 +70,7 @@ func TestAgainstYARA(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i := range files {
-			content := several(1, 80, func() string { return pick("a", "b", "A", " ", "é", "\xc3", "a\x00", "b\x00", "\n") })
+			content := several(1, 80, func() string { return pick("a", "b", "A", " ", "é", "\xc3", "\xe3", "a\x00", "b\x00", "\n") })
 			if err := os.WriteFile(filepath.Join(data, fmt.Sprint(i)), []byte(content), 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -96,7 +96,7 @@ func TestAgainstYARA(t *testing.T) {
 			}
 			for j, r := range rs.rules {
 				s := &scan{File: File{Data: content, Size: int64(len(content))}, clock: clock{ctx: context.Background(), deadline: time.Now().Add(time.Minute)},
-					matches: map[*pattern][]match{}, exist: make([]answer, rs.filter.n)}
+					matches: map[int][]match{}, exist: make([]answer, rs.filter.n)}
 				s.cand = rs.filter.find(s.lowered(), &s.clock)
 				var got []string
 				for _, m := range s.find(r.patterns[0]) {

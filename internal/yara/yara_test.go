@@ -254,9 +254,6 @@ func TestMeta(t *testing.T) {
 	if r.Meta["description"] != "desc" || r.Meta["score"] != "16" || r.Meta["severity"] != "high" {
 		t.Errorf("meta: %v", r.Meta)
 	}
-	if strings.Join(r.Tags, ",") != "a,b" {
-		t.Errorf("tags: %v", r.Tags)
-	}
 }
 
 func TestUnsupportedRulesAreSkipped(t *testing.T) {
@@ -284,7 +281,7 @@ func TestUnsupportedRulesAreSkipped(t *testing.T) {
 	}
 	want := map[string]string{
 		"module": "module pe", "loop": "for loops", "xored": "modifier xor", "b64": "modifier base64",
-		"backref": "RE2", "lookahead": "RE2", "wideregex": "wide regular expression with \\b",
+		"backref": "escape", "lookahead": "RE2", "wideregex": "wide regular expression with \\b",
 		"percent": "percentages", "strop": "text in conditions", "depends": "uses rule module",
 		"broken": "syntax error: line 1: undefined string $b", "ok": "same name",
 	}

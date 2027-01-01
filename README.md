@@ -469,7 +469,7 @@ malware_rules:
 - **wpatrol trusts the rule files as little as it can**, because others write them:
   - Directories and `include` only lead to `.yar` and `.yara` files under `paths`, also through symbolic links.
   - When wpatrol runs as root, everything on the way to a rule file (the directories from `/` down, the links, the file) must belong to root and not be writable by others; otherwise the file is refused. So rules cannot be in the home of a user, and a job that updates them must run as root.
-  - Rules far larger than any real one are skipped. On a file that takes the rules more than 10 seconds, only the built-in signatures are used: the scan says so, and the next one tries again. After 20 such files the rules are turned off for the rest of the scan.
+  - Rules far larger than any real one are skipped, or the whole file is when it cannot be read any further. Reading the rules may take one minute at most. On a file that takes the rules more than 10 seconds, only the built-in signatures are used. The rules have 15 minutes for each site and one hour for the whole scan: on a server with very many files the first scans may not be enough. The files left out are reported in the error of `content-malware`, and the next scan goes on from there.
 
 **False positives.** Generic rules ("suspicious" code, obfuscation) flag many legitimate plugins. Try a rule set on a directory of popular plugins and themes before using it: every match fails the test.
 
@@ -482,10 +482,10 @@ On WordPress 7.2 with 11 popular plugins (WooCommerce, Elementor, Yoast SEO, Jet
 | Rule set | Rules loaded | Skipped | Files flagged | First scan | Memory |
 |---|---|---|---|---|---|
 | none | | | 0 | 3 s | 34 MB |
-| [YARA Forge](https://github.com/YARAHQ/yara-forge) core | 4,797 | 290 | 0 | 17 s | 111 MB |
-| [signature-base](https://github.com/Neo23x0/signature-base) `thor-webshells.yar` | 624 | 0 | 0 | 5 s | 43 MB |
-| signature-base `gen_webshells.yar` | 40 | 19 | 0 | 9 s | 46 MB |
-| [php-malware-finder](https://github.com/jvoisin/php-malware-finder) `php.yar` | 10 | 0 | 279 | 45 s | 41 MB |
+| [YARA Forge](https://github.com/YARAHQ/yara-forge) core | 4,797 | 290 | 0 | 17 s | 114 MB |
+| [signature-base](https://github.com/Neo23x0/signature-base) `thor-webshells.yar` | 624 | 0 | 0 | 4 s | 41 MB |
+| signature-base `gen_webshells.yar` | 40 | 19 | 0 | 5 s | 39 MB |
+| [php-malware-finder](https://github.com/jvoisin/php-malware-finder) `php.yar` | 10 | 0 | 279 | 38 s | 41 MB |
 
 The rules of php-malware-finder are generic by design (`NonPrintableChars` alone flags 128 files, `ObfuscatedPhp` 105): with wpatrol they are a source of false positives at every scan.
 

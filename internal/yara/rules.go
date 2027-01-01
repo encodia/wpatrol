@@ -2,6 +2,7 @@ package yara
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -18,7 +20,7 @@ import (
 
 // EngineVersion changes with the code of this package, since the same rules
 // may then give other results: a test fails when it does not.
-const EngineVersion = "1"
+const EngineVersion = "2"
 
 // Rule is a loaded rule.
 type Rule struct {
@@ -26,7 +28,6 @@ type Rule struct {
 	// File is the rule file it comes from: rules of different files may
 	// have the same name.
 	File string
-	Tags []string
 	// Meta holds the values of the meta section in usedMeta, numbers and
 	// booleans as text.
 	Meta map[string]string
@@ -64,11 +65,14 @@ type Rules struct {
 	UnusedDisable []string
 	// dropped are the files of which no rule is used, and why.
 	dropped []string
-	used    usage
+	// deadline is when to give up reading rules.
+	deadline time.Time
+	used     usage
 	// order is the order in which rules are tried.
-	order  []int
-	digest string
-	filter *atomFilter
+	order       []int
+	orderDigest string
+	digest      string
+	filter      *atomFilter
 }
 
 // Len is the number of rules that can be reported (loaded, not private,
@@ -101,12 +105,23 @@ func (rs *Rules) Prioritise(rank func(*Rule) int) {
 	for i, r := range rs.rules {
 		ranks[i] = rank(r)
 	}
-	sort.SliceStable(rs.order, func(a, b int) bool { return ranks[rs.order[a]] > ranks[rs.order[b]] })
+	slices.SortFunc(rs.order, func(a, b int) int { return cmp.Or(cmp.Compare(ranks[b], ranks[a]), cmp.Compare(a, b)) })
+	h := sha256.New()
+	fmt.Fprintln(h, rs.order)
+	rs.orderDigest = hex.EncodeToString(h.Sum(nil))[:16]
 }
 
-// Digest identifies the rule files and the disable patterns: results
-// computed with other rules must not be reused.
-func (rs *Rules) Digest() string { return rs.digest }
+// late returns an error when reading the rules takes too long.
+func (rs *Rules) late() error {
+	if time.Now().After(rs.deadline) {
+		return fmt.Errorf("the rules take more than %s to read", maxLoadTime)
+	}
+	return nil
+}
+
+// Digest identifies the rule files, the disable patterns and the order in
+// which rules are tried: results computed with others must not be reused.
+func (rs *Rules) Digest() string { return rs.digest + rs.orderDigest }
 
 // Rule returns the i-th loaded rule (as Index gives it), or nil.
 func (rs *Rules) Rule(i int) *Rule {
@@ -172,7 +187,7 @@ func (rs *Rules) Match(ctx context.Context, f File) (index int, err error) {
 		}
 	}()
 	s := &scan{File: f, clock: clock{ctx: ctx, deadline: time.Now().Add(maxTime)},
-		matches: map[*pattern][]match{}, conds: make([]answer, len(rs.rules)), exist: make([]answer, rs.filter.n)}
+		matches: map[int][]match{}, conds: make([]answer, len(rs.rules)), exist: make([]answer, rs.filter.n)}
 	s.cand = rs.filter.find(s.lowered(), &s.clock)
 	for _, i := range rs.order {
 		r := rs.rules[i]
@@ -185,6 +200,8 @@ func (rs *Rules) Match(ctx context.Context, f File) (index int, err error) {
 			return i, nil
 		}
 	}
+	// A file is not clean when the time ran out at the last moment.
+	s.check()
 	return -1, nil
 }
 
@@ -210,7 +227,7 @@ func (s *scan) globals(ns *namespace) bool {
 
 // Parse reads the rules of one file; name identifies it in Skipped.
 func Parse(name string, src []byte) (*Rules, error) {
-	rs := &Rules{Files: 1}
+	rs := &Rules{Files: 1, deadline: time.Now().Add(maxLoadTime)}
 	if err := parseFile(name, src, rs, nil); err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
@@ -232,7 +249,7 @@ func Parse(name string, src []byte) (*Rules, error) {
 // directories and include only lead to .yar and .yara files under paths,
 // and root does not accept files that other users can change.
 func Load(paths, disable []string) (*Rules, error) {
-	rs := &Rules{}
+	rs := &Rules{deadline: time.Now().Add(maxLoadTime)}
 	h := sha256.New()
 	var problems []string
 	failed := func(err error) { problems = append(problems, cleanError(err).Error()) }

@@ -59,9 +59,19 @@ func atomHash(w uint32) uint32 { return (w * 2654435761) >> (32 - 24) }
 // index numbers the strings of every rule and builds the filter.
 func (rs *Rules) index() {
 	f := &atomFilter{bits: make([]uint64, filterBits/64), atoms: map[uint32][]atomEntry{}}
+	seen := map[[16]byte]*pattern{}
 	for i, r := range rs.rules {
 		r.idx = i
 		for _, p := range r.patterns {
+			// The same string in many rules is searched, and its matches
+			// are kept, only once.
+			if q := seen[p.key]; q != nil {
+				id := p.id
+				*p = *q
+				p.id = id
+				continue
+			}
+			seen[p.key] = p
 			p.idx = f.n
 			f.n++
 			atoms := p.atoms()

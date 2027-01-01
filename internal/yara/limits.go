@@ -24,7 +24,7 @@ const (
 	// maxName bounds the names of rules, as in YARA.
 	maxName = 128
 	// maxRuleTokens bounds the length of a rule.
-	maxRuleTokens = 1 << 20
+	maxRuleTokens = 1 << 19
 	// maxDepth bounds nested parentheses, indexes, not and minus.
 	maxDepth = 200
 	// maxOperators bounds the arithmetic operators of a condition: each
@@ -38,12 +38,14 @@ const (
 	maxHexTokens   = 10000
 	maxHexBranches = 200
 	// maxRegexSize bounds the instructions a regular expression compiles
-	// to: matching takes time in proportion.
+	// to: matching takes time in proportion. regexCost is what each one
+	// counts for besides its instructions.
 	maxRegexSize = 20000
+	regexCost    = 20
 
 	// Totals of all the rules.
 	maxStrings    = 200000
-	maxTerms      = 1000000
+	maxTerms      = 2000000
 	maxSetWork    = 5000000
 	maxTotalHex   = 1000000
 	maxTotalRegex = 1000000
@@ -64,21 +66,22 @@ func add(total *int, n, limit int, what string) error {
 	return nil
 }
 
-// Limits on matching one file.
-const (
-	// maxMatches bounds the matches recorded for a string in a file, as in
-	// YARA; maxFileMatches those of all the strings.
-	maxMatches     = 1000000
-	maxFileMatches = 2000000
+// maxKeptMatches bounds the matches kept while matching a file. Beyond it
+// those of other strings are forgotten, and searched again if needed: a file
+// made to have many must not keep the rules from being used.
+const maxKeptMatches = 8000000
+
+// maxTime bounds the time spent on a file, maxLoadTime that spent reading
+// the rules: real sets need a few hundred milliseconds for the largest files
+// and to be read. They are replaced in tests.
+var (
+	maxTime     = 10 * time.Second
+	maxLoadTime = time.Minute
 )
 
-// maxTime bounds the time spent on a file: the slowest real sets need a
-// few hundred milliseconds for the largest files. It is replaced in tests.
-var maxTime = 10 * time.Second
-
-// ErrLimit is returned by Match when a file needs more time or memory than
-// allowed: whether the rules match it is not known.
-var ErrLimit = errors.New("the rules take too long or too much memory")
+// ErrLimit is returned by Match when a file needs more time than allowed:
+// whether the rules match it is not known.
+var ErrLimit = errors.New("the rules take too long")
 
 // stop is the panic that interrupts matching; Match turns it into err.
 type stop struct{ err error }

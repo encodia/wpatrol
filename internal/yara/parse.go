@@ -173,6 +173,10 @@ func (fp *fileParser) rule() error {
 			fp.pos++
 			t, err = fp.at(0)
 		}
+		// Only this rule is in toks.
+		if err == nil && fp.pos > maxRuleTokens {
+			err = fmt.Errorf("line %d: rule too long", t.line)
+		}
 	}
 	for ; err == nil; advance() {
 		if t.is(tIdent, "private") {
@@ -199,6 +203,9 @@ func (fp *fileParser) rule() error {
 	if len(t.text) > maxName {
 		return fmt.Errorf("line %d: rule name longer than %d characters", t.line, maxName)
 	}
+	if err := fp.out.late(); err != nil {
+		return err
+	}
 	if fp.out.used.rules++; fp.out.used.rules > maxRules {
 		return fmt.Errorf("line %d: more than %d rules in total", t.line, maxRules)
 	}
@@ -207,7 +214,7 @@ func (fp *fileParser) rule() error {
 	r.Name = strings.Clone(t.text)
 	if advance(); err == nil && t.is(tPunct, ":") {
 		for advance(); err == nil && t.kind == tIdent; advance() {
-			r.Tags = append(r.Tags, strings.Clone(t.text))
+			// Tags are not used.
 		}
 	}
 	if err != nil {
@@ -223,9 +230,6 @@ func (fp *fileParser) rule() error {
 		}
 		if t.kind == tEOF {
 			return fmt.Errorf("line %d: rule %s is not closed", line, r.Name)
-		}
-		if fp.pos-start > maxRuleTokens {
-			return fmt.Errorf("line %d: rule %s is too long", line, r.Name)
 		}
 		if t.is(tPunct, "{") {
 			depth++
@@ -299,6 +303,9 @@ type bodyParser struct {
 
 // nest counts a level of nesting; the caller undoes it with bp.depth--.
 func (bp *bodyParser) nest() error {
+	if err := add(&bp.fp.out.used.terms, 1, maxTerms, "terms of conditions"); err != nil {
+		return err
+	}
 	if bp.depth++; bp.depth > maxDepth {
 		return unsupported("condition nested more than %d levels deep", maxDepth)
 	}
@@ -391,6 +398,9 @@ var supportedModifiers = map[string]bool{"nocase": true, "wide": true, "ascii": 
 
 func (bp *bodyParser) stringDef() error {
 	used := &bp.fp.out.used
+	if err := bp.fp.out.late(); err != nil {
+		return err
+	}
 	if err := add(&used.strings, 1, maxStrings, "strings"); err != nil {
 		return err
 	}
@@ -577,9 +587,6 @@ var reads = map[string]readExpr{
 }
 
 func (bp *bodyParser) primary() (expr, error) {
-	if err := add(&bp.fp.out.used.terms, 1, maxTerms, "terms of conditions"); err != nil {
-		return nil, err
-	}
 	t := bp.next()
 	switch t.kind {
 	case tNumber:
@@ -743,6 +750,9 @@ func (bp *bodyParser) of(e ofExpr) (expr, error) {
 	}
 	if bp.peek().is(tIdent, "them") {
 		bp.next()
+		if err := add(&bp.fp.out.used.setWork, len(bp.rule.patterns), maxSetWork, "strings in sets"); err != nil {
+			return nil, err
+		}
 		e.set = bp.rule.patterns
 	} else {
 		if err := bp.expect(tPunct, "("); err != nil {

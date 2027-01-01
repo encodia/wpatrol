@@ -124,7 +124,11 @@ func newConfigCmd() *cobra.Command {
 				printSkippedRules(w, out, rules)
 			}
 			if err != nil {
-				fmt.Fprintln(w, out.warn("  malware rules not loaded: "+err.Error()))
+				what := "malware rules not loaded: "
+				if rules.Len() > 0 {
+					what = "some malware rules not loaded: "
+				}
+				fmt.Fprintln(w, out.warn("  "+what+err.Error()))
 				return fmt.Errorf("malware_rules: %w", err)
 			}
 			return nil

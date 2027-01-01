@@ -56,12 +56,12 @@ func TestDeepNesting(t *testing.T) {
 	rep := strings.Repeat
 	for name, c := range map[string]struct{ strs, cond, reason string }{
 		"parentheses": {"", rep("(", n) + "true" + rep(")", n), "too long"},
-		"not":         {"", rep("not ", n/2) + "true", "nested"},
-		"minus":       {"", rep("- ", n/2) + "1 == 1", "nested"},
-		"parentheses within the length of a rule": {"", rep("(", n/4) + "true" + rep(")", n/4), "nested"},
-		"indexes":   {`$a = "a"`, rep("@a[", n/4) + "1" + rep("]", n/4) + " > 0", "nested"},
-		"reads":     {"", rep("uint8(", n/4) + "1" + rep(")", n/4) + " > 0", "nested"},
-		"operators": {"", "1" + rep("+1", n/4) + " > 0", "operators"},
+		"not":         {"", rep("not ", n/16) + "true", "nested"},
+		"minus":       {"", rep("- ", n/16) + "1 == 1", "nested"},
+		"parentheses within the length of a rule": {"", rep("(", n/16) + "true" + rep(")", n/16), "nested"},
+		"indexes":   {`$a = "a"`, rep("@a[", n/16) + "1" + rep("]", n/16) + " > 0", "nested"},
+		"reads":     {"", rep("uint8(", n/16) + "1" + rep(")", n/16) + " > 0", "nested"},
+		"operators": {"", "1" + rep("+1", n/16) + " > 0", "operators"},
 		"hex":       {"$a = { 41 " + rep("[0-1] 41 ", 20000) + "}", "$a", "hex string with more than"},
 	} {
 		strs := c.strs
@@ -226,7 +226,7 @@ func TestRootRefusesRulesOthersCanChange(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"rules/sub/a.yar": `rule ok { condition: true }`})
 	rules := filepath.Join(dir, "rules")
 	uid := uint32(0)
-	owner = func(fs.FileInfo) (uint32, uint32, bool) { return uid, 1000, true }
+	owner = func(fs.FileInfo) (uint32, bool) { return uid, true }
 	defer func() { geteuid, owner = os.Geteuid, ownerOf }()
 	for _, rel := range []string{"sub/a.yar", "sub", "."} {
 		p := filepath.Join(rules, rel)
@@ -265,7 +265,7 @@ func TestRootRefusesRulesOthersCanChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, _, ok := ownerOf(info); !ok || int(got) != os.Geteuid() {
+	if got, ok := ownerOf(info); !ok || int(got) != os.Geteuid() {
 		t.Errorf("owner %d %v, want %d", got, ok, os.Geteuid())
 	}
 }
@@ -274,13 +274,13 @@ func TestRootRefusesRulesOthersCanChange(t *testing.T) {
 func asRoot(t *testing.T, others ...string) {
 	t.Helper()
 	geteuid = func() int { return 0 }
-	owner = func(info fs.FileInfo) (uint32, uint32, bool) {
+	owner = func(info fs.FileInfo) (uint32, bool) {
 		for _, o := range others {
 			if info.Name() == o {
-				return 1000, 1000, true
+				return 1000, true
 			}
 		}
-		return 0, 0, true
+		return 0, true
 	}
 	t.Cleanup(func() { geteuid, owner = os.Geteuid, ownerOf })
 }
@@ -373,10 +373,11 @@ func TestMatchingIsInterrupted(t *testing.T) {
 	defer func(d time.Duration) { maxTime = d }(maxTime)
 	maxTime = 300 * time.Millisecond
 	rep := strings.Repeat
-	same := ""
-	for i := range 20000 {
-		same += fmt.Sprintf(`$s%d = "aaaaaaaa" `, i)
+	many := ""
+	for i := range 40 {
+		many += fmt.Sprintf(`$ = "no%d" `, i)
 	}
+	many = "$ = /" + rep("[a-c]{0,1000}", 5) + "x/ " + many
 	hexes := ""
 	for i := range 2000 {
 		hexes += fmt.Sprintf("rule h%d { strings: $h = { 61 61 [0-] 61 61 [0-] 62 %02x %02x } condition: $h }\n", i, i/256, i%256)
@@ -385,15 +386,24 @@ func TestMatchingIsInterrupted(t *testing.T) {
 	for name, src := range map[string]string{
 		"regex":          `rule r { strings: $a = /` + rep("[a-c]{0,1000}", 15) + `x/ condition: $a }`,
 		"regex restarts": `rule r { strings: $a = /a(.*b)?/s condition: #a == 5 }`,
-		"same strings":   `rule r { strings: ` + same + `condition: #s1 == 1 and #s2 == 1 }`,
 		"hex strings":    hexes,
+		"sets":           `rule r { strings: ` + many + ` condition: 1 of them` + rep(" or 1 of them", 120000) + ` }`,
+		"conditions":     `rule r { strings: $a = "aa" condition: false` + rep(" or (1 == 2 and $a at 5000000)", 15000) + ` }`,
 	} {
-		rs := mustParse(t, src)
+		rs, err := Parse("x.yar", []byte(src))
+		if err != nil || len(rs.Skipped) > 0 {
+			t.Fatalf("%s: %v %v", name, err, rs.Skipped)
+		}
 		start := time.Now()
-		_, err := rs.Match(context.Background(), File{Data: data, Size: int64(len(data))})
+		i, err := rs.Match(context.Background(), File{Data: data, Size: int64(len(data))})
 		took := time.Since(start)
-		if !errors.Is(err, ErrLimit) && took > maxTime {
-			t.Errorf("%s: %v after %v", name, err, took)
+		if name == "conditions" {
+			// Fast: matches are not gone through one by one.
+			if i != -1 || err != nil {
+				t.Errorf("%s: %d %v after %v", name, i, err, took)
+			}
+		} else if !errors.Is(err, ErrLimit) {
+			t.Errorf("%s: %d %v after %v", name, i, err, took)
 		}
 		// Far more than it takes, for slow machines and the race detector.
 		if took > 20*time.Second {
@@ -512,5 +522,111 @@ func TestWideAndASCIIAtTheSameOffset(t *testing.T) {
 	rs := mustParse(t, `rule r { strings: $a = "a" wide ascii $b = /[ab]/ wide ascii condition: #a == 2 and #b == 2 and !a[1] == 2 and !b[2] == 1 }`)
 	if got := matched(rs, "a\x00-a"); got != "r" {
 		t.Errorf("%q", got)
+	}
+}
+
+// The same string in many rules, and files full of it, must not keep the
+// rules from giving an answer.
+func TestManyMatches(t *testing.T) {
+	src := ""
+	for i := range 3000 {
+		src += fmt.Sprintf(`rule r%d { strings: $php = "<?" $x = "x%d" condition: $php in (0..filesize) and #php > 5 and $x }`+"\n", i, i)
+	}
+	rs := mustParse(t, src)
+	for end, want := range map[string]string{"": "", "x2999 ": "r299"} {
+		data := []byte(strings.Repeat("<?", 1<<20) + end)
+		i, err := rs.Match(context.Background(), File{Data: data, Size: int64(len(data))})
+		if err != nil || (i >= 0) != (want != "") || i >= 0 && !strings.HasPrefix(rs.Rule(i).Name, "r2") {
+			t.Errorf("%q: %d %v", end, i, err)
+		}
+	}
+}
+
+// What is forgotten to save memory is searched again.
+func TestForgottenMatches(t *testing.T) {
+	strs, cond := "", "true"
+	for i := range 8 {
+		strs += fmt.Sprintf("$a%d = { 61 [0-%d] 61 } ", i, i+1)
+		cond += fmt.Sprintf(" and #a%d == 2097151", i)
+	}
+	rs := mustParse(t, "rule r { strings: "+strs+" condition: "+cond+" and #a0 == 2097151 }")
+	if got := matched(rs, strings.Repeat("a", 2<<20)); got != "r" {
+		t.Errorf("%q", got)
+	}
+}
+
+// Rules that took minutes or gigabytes to load.
+func TestExpensiveRulesLoadQuickly(t *testing.T) {
+	rep := strings.Repeat
+	nested, sets := "", ""
+	for i := range 20 {
+		nested += fmt.Sprintf("rule n%d { strings: $a = /%s[a-d][a-d][a-d]%s%d/ condition: $a }\n", i, rep("(", 400), rep("a)", 400), i)
+	}
+	sets = "rule r { strings: "
+	for i := range 50000 {
+		sets += fmt.Sprintf("$ = /[ab][ab][ab][ab][ab][ab]%d/ ", i)
+	}
+	for name, src := range map[string]string{
+		"nested groups":      nested,
+		"literal sets":       sets + "condition: any of them }",
+		"Unicode classes":    `rule r { strings: $a = /` + rep(`\pL`, 19000) + `/ condition: $a }`,
+		"tags":               "rule r : " + rep("a ", 1<<20) + "{ condition: true }",
+		"modifiers":          rep("private ", 1<<20) + "rule r { condition: true }",
+		"minus":              "rule r { condition: " + rep("- - - - 1 == 1 or ", 50000) + "true }",
+		"sets of everything": "rule r { strings: " + rep(`$ = "abcd" `, 5000) + "condition: 1 of them" + rep(" or 1 of them", 50000) + " }",
+	} {
+		start := time.Now()
+		rs, err := Parse("x.yar", []byte(src))
+		if took := time.Since(start); took > 15*time.Second {
+			t.Errorf("%s: %v", name, took)
+		}
+		switch name {
+		case "nested groups", "minus":
+			if err != nil || len(rs.Skipped) > 0 {
+				t.Errorf("%s: %v", name, err)
+			}
+		case "tags", "modifiers":
+			if err == nil || !strings.Contains(err.Error(), "too long") {
+				t.Errorf("%s: %v", name, err)
+			}
+		default:
+			if err != nil || len(rs.Skipped) != 1 {
+				t.Errorf("%s: %v, not skipped", name, err)
+			}
+		}
+	}
+
+	defer func(d time.Duration) { maxLoadTime = d }(maxLoadTime)
+	maxLoadTime = -1
+	if _, err := Parse("x.yar", []byte("rule r { condition: true }")); err == nil || !strings.Contains(err.Error(), "to read") {
+		t.Errorf("no time to load: %v", err)
+	}
+}
+
+// What RE2 and YARA write differently.
+func TestRegexSyntax(t *testing.T) {
+	for _, c := range []struct{ regex, data, want string }{
+		{`/\xe9cole/ nocase`, "\xe9COLE", "r"},
+		{`/\xe9cole/ nocase`, "\xc9cole", ""},
+		{`/[\xe0-\xe9]x/i`, "\xc9x", ""},
+		{`/[\x7e-\x81]x/`, "\x80x", "r"},
+		{`/a\{,5}b/`, "a{,5}b", "r"},
+		{`/a{,2}b/`, "b", "r"},
+		{`/x[{,2}]y/`, "x,y", "r"},
+		{`/x[]a]y/`, "x]y", "r"},
+		{`/x[^]a]y/`, "x]y", ""},
+		{`/x[[:a]y/`, "x[y", "r"},
+		{`/a\/b\.c/`, "a/b.c", "r"},
+	} {
+		rs := mustParse(t, `rule r { strings: $r = `+c.regex+` condition: $r }`)
+		if got := matched(rs, c.data); got != c.want {
+			t.Errorf("%s on %q: %q, want %q", c.regex, c.data, got, c.want)
+		}
+	}
+	for _, re := range []string{`\pL`, `a\z`, `\Qa\E`, `\x{41}`, `\x4`, `(a)\1`} {
+		rs, err := Parse("x.yar", []byte(`rule r { strings: $r = /`+re+`/ condition: $r }`))
+		if err != nil || len(rs.Skipped) != 1 {
+			t.Errorf("%s: %v, not skipped", re, err)
+		}
 	}
 }

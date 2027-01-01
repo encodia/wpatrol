@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"hash"
+	"sort"
 )
 
 // value is the result of an expression. As in YARA, an undefined value
@@ -59,6 +60,7 @@ type logicExpr struct {
 
 func (e logicExpr) eval(s *scan) value {
 	for _, x := range e.xs {
+		s.tick()
 		if x.eval(s).truthy() != e.and {
 			return boolValue(!e.and)
 		}
@@ -156,25 +158,22 @@ func (e stringExpr) eval(s *scan) value {
 		if at.undef {
 			return value{}
 		}
-		for _, m := range ms {
-			if s.offset(m.off) == at.n {
-				return value{n: 1}
-			}
-		}
-		return value{}
+		return boolValue(s.anyIn(ms, at.n, at.n))
 	case e.lo != nil:
 		lo, hi := e.lo.eval(s), e.hi.eval(s)
 		if lo.undef || hi.undef {
 			return value{}
 		}
-		for _, m := range ms {
-			if off := s.offset(m.off); off >= lo.n && off <= hi.n {
-				return value{n: 1}
-			}
-		}
-		return value{}
+		return boolValue(s.anyIn(ms, lo.n, hi.n))
 	}
 	return value{}
+}
+
+// anyIn reports whether a match begins between two offsets of the file.
+// Matches are in order, and so are their offsets.
+func (s *scan) anyIn(ms []match, lo, hi int64) bool {
+	i := sort.Search(len(ms), func(i int) bool { return s.offset(int(ms[i].off)) >= lo })
+	return i < len(ms) && s.offset(int(ms[i].off)) <= hi
 }
 
 type countExpr struct{ p *pattern }
@@ -198,7 +197,7 @@ func (e offsetExpr) eval(s *scan) value {
 	if e.length {
 		return value{n: int64(m.length)}
 	}
-	return value{n: s.offset(m.off)}
+	return value{n: s.offset(int(m.off))}
 }
 
 // ofExpr is "any of them", "2 of ($a*)", "all of ($a, $b)", "none of them".
@@ -225,6 +224,7 @@ func (e ofExpr) eval(s *scan) value {
 	}
 	found := int64(0)
 	for i, p := range e.set {
+		s.tick()
 		if s.exists(p) {
 			found++
 			if e.none {
@@ -320,6 +320,7 @@ func (e hashExpr) eval(s *scan) value {
 	key := fmt.Sprintf("%s %d %d", e.algo, off.n, size.n)
 	sum, ok := s.hashes[key]
 	if !ok {
+		s.check()
 		h := hashFuncs[e.algo]()
 		h.Write(data)
 		sum = hex.EncodeToString(h.Sum(nil))

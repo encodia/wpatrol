@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/encodia/wpatrol/internal/discovery"
 	"github.com/encodia/wpatrol/internal/findings"
@@ -35,13 +36,19 @@ type ContentMalware struct {
 	// ones could not be loaded.
 	rules    *yara.Rules
 	rulesErr error
-	// slow counts the files on which the rules took too long.
-	slow int
+	// spent is the time the rules took in the whole scan.
+	spent time.Duration
 }
 
-// maxSlowFiles is how many files the rules may take too long on, in a whole
-// scan, before they are turned off for the rest of it.
-const maxSlowFiles = 20
+// The rules have a limited time, so that files or rules made to be slow do
+// not keep the scan from ending: in a site, which must not take the time of
+// the others, and in the whole scan. The files left out are reported and not
+// cached: the next scan, which takes the results of the others from the
+// cache, has time for them. They are replaced in tests.
+var (
+	maxSiteRules = 15 * time.Minute
+	maxScanRules = time.Hour
+)
 
 // NewContentMalware returns the check. With a state directory in env the
 // per-file results are cached there.
@@ -83,17 +90,23 @@ var runRules = (*yara.Rules).Match
 
 // matchRules returns the cache result of the first rule matching data, as
 // read by readHeadTail from a file of size bytes.
-func (c *ContentMalware) matchRules(ctx context.Context, data []byte, size int64) (string, error) {
+//
+// spent is the time the rules took on the site.
+func (c *ContentMalware) matchRules(ctx context.Context, spent *time.Duration, data []byte, size int64) (string, error) {
 	if c.rules == nil {
 		return "", nil
 	}
-	if c.slow >= maxSlowFiles {
-		return "", fmt.Errorf("turned off after %d files that took too long", c.slow)
+	switch {
+	case *spent >= maxSiteRules:
+		return "", fmt.Errorf("the rules took more than %s on this site", maxSiteRules)
+	case c.spent >= maxScanRules:
+		return "", fmt.Errorf("the rules took more than %s in this scan", maxScanRules)
 	}
+	start := time.Now()
 	i, err := runRules(c.rules, ctx, ruleFile(data, size))
-	if errors.Is(err, yara.ErrLimit) {
-		c.slow++
-	}
+	took := time.Since(start)
+	*spent += took
+	c.spent += took
 	if err != nil || i < 0 {
 		return "", err
 	}
@@ -215,6 +228,7 @@ func (c *ContentMalware) Run(ctx context.Context, site discovery.Site) ([]findin
 		// Files on which the rules failed, and why the first did.
 		ruleFailures int
 		ruleFailure  string
+		spent        time.Duration
 	)
 	visit := func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -262,7 +276,7 @@ func (c *ContentMalware) Run(ctx context.Context, site discovery.Site) ([]findin
 				result = matchPHPFile(data)
 			}
 			if result == "" && name != ".htaccess" {
-				if result, err = c.matchRules(ctx, data, info.Size()); err != nil {
+				if result, err = c.matchRules(ctx, &spent, data, info.Size()); err != nil {
 					if ctx.Err() != nil {
 						return ctx.Err()
 					}

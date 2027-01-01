@@ -3,8 +3,10 @@ package yara
 import (
 	"bytes"
 	"cmp"
+	"crypto/sha256"
 	"fmt"
 	"io"
+	"math"
 	"math/bits"
 	"regexp"
 	"regexp/syntax"
@@ -34,6 +36,8 @@ const (
 // pattern is a string of a rule ($a = ...).
 type pattern struct {
 	id string
+	// key identifies equal strings of different rules.
+	key [16]byte
 	// idx numbers the strings of a rule set; filtered strings are searched
 	// only when their atom is in the file.
 	idx      int
@@ -62,7 +66,9 @@ type pattern struct {
 	branches, hexSize, regexSize int
 }
 
-type match struct{ off, length int }
+// match is a place where a string is found. Files are read in parts far
+// smaller than an int32.
+type match struct{ off, length int32 }
 
 type answer uint8
 
@@ -85,10 +91,10 @@ type scan struct {
 	clock
 	// text is the file as regular expressions read it.
 	text *text
-	// found counts the matches recorded.
+	// found counts the matches kept.
 	found   int
 	lower   []byte
-	matches map[*pattern][]match
+	matches map[int][]match
 	// conds and exist are what is known of the condition of every rule and
 	// of the presence of every string, by their idx.
 	conds  []answer
@@ -118,23 +124,25 @@ func asciiLower(b []byte) []byte {
 	return out
 }
 
-// find returns the matches of a string (up to maxMatches).
+// find returns the matches of a string, in order.
 func (s *scan) find(p *pattern) []match {
-	if m, ok := s.matches[p]; ok {
+	s.tick()
+	if m, ok := s.matches[p.idx]; ok {
 		return m
 	}
-	m := s.search(p, maxMatches)
-	if s.found += len(m); s.found > maxFileMatches {
-		panic(stop{ErrLimit})
+	m := s.search(p, math.MaxInt)
+	if s.found += len(m); s.found > maxKeptMatches {
+		clear(s.matches)
+		s.found = len(m)
 	}
-	s.matches[p] = m
+	s.matches[p.idx] = m
 	return m
 }
 
 // exists reports whether a string matches: the search stops at the first
 // match, which is all that most conditions need.
 func (s *scan) exists(p *pattern) bool {
-	if m, ok := s.matches[p]; ok {
+	if m, ok := s.matches[p.idx]; ok {
 		return len(m) > 0
 	}
 	a := &s.exist[p.idx]
@@ -169,7 +177,7 @@ func (p *pattern) findText(s *scan, limit int) []match {
 	for v, needle := range p.variants {
 		add := func(off int) {
 			if !p.fullword || isFullword(s.Data, off, off+len(needle), p.wide[v]) {
-				out = append(out, match{off, len(needle)})
+				out = append(out, match{int32(off), int32(len(needle))})
 			}
 		}
 		k := textKey(p.idx, v)
@@ -242,7 +250,10 @@ type regexVariant struct {
 }
 
 // text is a file as regular expressions read it. In YARA they match bytes,
-// in Go characters: every byte becomes the character with its number.
+// in Go characters: every byte above 0x7f becomes the character highBytes
+// plus its number. Those are Arabic letters: unlike the characters with the
+// number of the byte they have no upper case, which YARA only knows for
+// ASCII, and like them they take two bytes.
 type text struct {
 	b []byte
 	// marks count the characters that begin before b[0], b[markEvery]...; nil when
@@ -250,7 +261,25 @@ type text struct {
 	marks []int32
 }
 
-const markEvery = 1024
+const (
+	markEvery = 1024
+	highBytes = 0x600
+)
+
+// byteRune and runeByte convert between bytes and characters of text.
+func byteRune(c byte) rune {
+	if c < utf8.RuneSelf {
+		return rune(c)
+	}
+	return highBytes + rune(c)
+}
+
+func runeByte(r rune) (byte, bool) {
+	if r >= highBytes+utf8.RuneSelf && r <= highBytes+0xff {
+		return byte(r - highBytes), true
+	}
+	return byte(r), r < utf8.RuneSelf
+}
 
 func newText(data []byte) *text {
 	i := 0
@@ -265,7 +294,7 @@ func newText(data []byte) *text {
 		if len(t.b) >= markEvery*len(t.marks) {
 			t.marks = append(t.marks, int32(off))
 		}
-		t.b = utf8.AppendRune(t.b, rune(c))
+		t.b = utf8.AppendRune(t.b, byteRune(c))
 	}
 	return t
 }
@@ -360,7 +389,7 @@ func (p *pattern) findRegex(s *scan, limit int) []match {
 			pos = end
 			off, stop := s.text.offset(start), s.text.offset(end)
 			if !p.fullword || isFullword(s.Data, off, stop, v.wide) {
-				out = append(out, match{off, stop - off})
+				out = append(out, match{int32(off), int32(stop - off)})
 			}
 		}
 	}
@@ -375,7 +404,7 @@ func newTextPattern(id, text string, mods map[string]bool) (*pattern, error) {
 	if text == "" {
 		return nil, fmt.Errorf("%s: empty string", id)
 	}
-	p := &pattern{id: id, kind: pText, nocase: mods["nocase"], fullword: mods["fullword"], private: mods["private"]}
+	p := &pattern{id: id, key: newKey(pText, mods, text), kind: pText, nocase: mods["nocase"], fullword: mods["fullword"], private: mods["private"]}
 	b := []byte(text)
 	if p.nocase {
 		b = asciiLower(b)
@@ -395,11 +424,78 @@ func newTextPattern(id, text string, mods map[string]bool) (*pattern, error) {
 	return p, nil
 }
 
-// {,n} (YARA) is {0,n} for RE2.
-var reOpenRepeat = regexp.MustCompile(`\{,(\d+)\}`)
+// toRE2 writes a regular expression of YARA for RE2, to be matched on text.
+func toRE2(src string) (string, error) {
+	var b strings.Builder
+	class := false // inside [...]
+	for i := 0; i < len(src); i++ {
+		c := src[i]
+		switch {
+		case c == '\\' && i+1 < len(src):
+			i++
+			e := src[i]
+			switch {
+			case e == 'x':
+				if i+2 >= len(src) {
+					return "", fmt.Errorf("incomplete \\x")
+				}
+				n, err := strconv.ParseUint(src[i+1:i+3], 16, 8)
+				if err != nil {
+					return "", fmt.Errorf("invalid \\x%q", src[i+1:i+3])
+				}
+				fmt.Fprintf(&b, `\x{%x}`, byteRune(byte(n)))
+				i += 2
+			case e >= utf8.RuneSelf:
+				b.WriteRune(byteRune(e))
+			case isAlnum(e) && !strings.ContainsRune("tnrfawWsSdDbB", rune(e)):
+				// Of RE2 (\pL, \z, \Q) or back references.
+				return "", fmt.Errorf("escape \\%c", e)
+			default:
+				b.WriteByte(c)
+				b.WriteByte(e)
+			}
+		case c >= utf8.RuneSelf:
+			b.WriteRune(byteRune(c))
+		case c == '[' && !class:
+			class = true
+			b.WriteByte(c)
+			// A bracket that comes first is part of the class.
+			if i+1 < len(src) && src[i+1] == '^' {
+				i++
+				b.WriteByte('^')
+			}
+			if i+1 < len(src) && src[i+1] == ']' {
+				i++
+				b.WriteString(`\]`)
+			}
+		case c == '[':
+			b.WriteString(`\[`) // not [:alpha:]
+		case c == ']' && class:
+			class = false
+			b.WriteByte(c)
+		case c == '{' && !class && i+1 < len(src) && src[i+1] == ',':
+			b.WriteString("{0") // {,n}
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String(), nil
+}
+
+// newKey identifies a string by all that decides its matches.
+func newKey(kind patternKind, mods map[string]bool, src string) [16]byte {
+	h := sha256.New()
+	fmt.Fprint(h, kind, mods["nocase"], mods["wide"], mods["ascii"], mods["fullword"], "\x00")
+	io.WriteString(h, src)
+	return [16]byte(h.Sum(nil))
+}
 
 func newRegexPattern(id, src, flags string, mods map[string]bool) (*pattern, error) {
-	src = reOpenRepeat.ReplaceAllString(string(newText([]byte(src)).b), "{0,$1}")
+	key := newKey(pRegex, mods, flags+"/"+src)
+	src, err := toRE2(src)
+	if err != nil {
+		return nil, unsupported("%s: regular expression with %v", id, err)
+	}
 	prefix := ""
 	if strings.Contains(flags, "i") || mods["nocase"] {
 		prefix += "i"
@@ -417,7 +513,7 @@ func newRegexPattern(id, src, flags string, mods map[string]bool) (*pattern, err
 	if err != nil {
 		return nil, notRE2(err)
 	}
-	p := &pattern{id: id, kind: pRegex, fullword: mods["fullword"], private: mods["private"]}
+	p := &pattern{id: id, key: key, kind: pRegex, fullword: mods["fullword"], private: mods["private"]}
 	add := func(tree *syntax.Regexp, wide bool) error {
 		// Before compiling, which takes the memory.
 		v := regexVariant{wide: wide, size: regexSize(tree)}
@@ -435,6 +531,8 @@ func newRegexPattern(id, src, flags string, mods map[string]bool) (*pattern, err
 			}
 		}
 		v.lits = required(tree.Simplify())
+		// A literal and its atom take the memory of a few instructions.
+		p.regexSize += regexCost + 2*len(v.lits)
 		p.regexes = append(p.regexes, v)
 		return nil
 	}
@@ -462,6 +560,8 @@ func regexSize(re *syntax.Regexp) int {
 	switch re.Op {
 	case syntax.OpLiteral:
 		n = len(re.Rune)
+	case syntax.OpCharClass:
+		n = 1 + len(re.Rune)/8 // ranges take memory too
 	case syntax.OpRepeat, syntax.OpConcat:
 		n = 0
 	}
@@ -531,24 +631,44 @@ const maxLits = 64
 // bytes). Alternatives give one literal each, and are combined with the
 // literals next to them: (ldap|rmi)://x gives "ldap://" and "rmi://".
 func required(re *syntax.Regexp) [][]byte {
-	set := requiredSet(re)
+	f := litFinder{}
+	set := f.requiredSet(re)
 	if litQuality(set) < 2 {
 		return nil
 	}
 	return set
 }
 
+// litFinder remembers what exact found for each part of an expression:
+// every level of nesting asks again for the ones below.
+type litFinder map[*syntax.Regexp]exactSet
+
+type exactSet struct {
+	lits [][]byte
+	ok   bool
+}
+
 // exact returns every string re can match, when they are few and
 // literal.
-func exact(re *syntax.Regexp) ([][]byte, bool) {
+func (f litFinder) exact(re *syntax.Regexp) ([][]byte, bool) {
+	e, known := f[re]
+	if !known {
+		e.lits, e.ok = f.findExact(re)
+		f[re] = e
+	}
+	return e.lits, e.ok
+}
+
+func (f litFinder) findExact(re *syntax.Regexp) ([][]byte, bool) {
 	switch re.Op {
 	case syntax.OpLiteral:
 		lit := make([]byte, len(re.Rune))
 		for i, r := range re.Rune {
-			if r > 0xff || r >= utf8.RuneSelf && re.Flags&syntax.FoldCase != 0 {
+			c, ok := runeByte(r)
+			if !ok {
 				return nil, false
 			}
-			lit[i] = byte(r)
+			lit[i] = c
 		}
 		return [][]byte{asciiLower(lit)}, true
 	case syntax.OpEmptyMatch:
@@ -570,14 +690,14 @@ func exact(re *syntax.Regexp) ([][]byte, bool) {
 		}
 		return out, len(out) > 0 && len(out) <= 16
 	case syntax.OpCapture:
-		return exact(re.Sub[0])
+		return f.exact(re.Sub[0])
 	case syntax.OpQuest:
-		sub, ok := exact(re.Sub[0])
-		return append(sub, []byte{}), ok && len(sub) < maxLits
+		sub, ok := f.exact(re.Sub[0])
+		return append(slices.Clip(sub), []byte{}), ok && len(sub) < maxLits
 	case syntax.OpAlternate:
 		var out [][]byte
 		for _, sub := range re.Sub {
-			set, ok := exact(sub)
+			set, ok := f.exact(sub)
 			if !ok || len(out)+len(set) > maxLits {
 				return nil, false
 			}
@@ -587,7 +707,7 @@ func exact(re *syntax.Regexp) ([][]byte, bool) {
 	case syntax.OpConcat:
 		out := [][]byte{{}}
 		for _, sub := range re.Sub {
-			set, ok := exact(sub)
+			set, ok := f.exact(sub)
 			if !ok {
 				return nil, false
 			}
@@ -636,21 +756,21 @@ func better(a, b [][]byte) bool {
 	return qa > qb || qa == qb && qa > 0 && len(a) < len(b)
 }
 
-func requiredSet(re *syntax.Regexp) [][]byte {
-	if set, ok := exact(re); ok {
+func (f litFinder) requiredSet(re *syntax.Regexp) [][]byte {
+	if set, ok := f.exact(re); ok {
 		return set
 	}
 	switch re.Op {
 	case syntax.OpCapture, syntax.OpPlus:
-		return requiredSet(re.Sub[0])
+		return f.requiredSet(re.Sub[0])
 	case syntax.OpRepeat:
 		if re.Min >= 1 {
-			return requiredSet(re.Sub[0])
+			return f.requiredSet(re.Sub[0])
 		}
 	case syntax.OpAlternate:
 		var out [][]byte
 		for _, sub := range re.Sub {
-			set := requiredSet(sub)
+			set := f.requiredSet(sub)
 			if litQuality(set) == 0 || len(out)+len(set) > maxLits {
 				return nil
 			}
@@ -668,10 +788,10 @@ func requiredSet(re *syntax.Regexp) [][]byte {
 			run = nil
 		}
 		for _, sub := range re.Sub {
-			set, ok := exact(sub)
+			set, ok := f.exact(sub)
 			if !ok {
 				flush()
-				if s := requiredSet(sub); better(s, best) {
+				if s := f.requiredSet(sub); better(s, best) {
 					best = s
 				}
 				continue
@@ -738,7 +858,7 @@ func newHexPattern(id, src string, mods map[string]bool) (*pattern, error) {
 	if isJump(toks[0]) || isJump(toks[len(toks)-1]) {
 		return nil, fmt.Errorf("%s: hex string cannot start or end with a jump", id)
 	}
-	p := &pattern{id: id, kind: pHex, hex: toks, private: mods["private"], hexSize: hp.n}
+	p := &pattern{id: id, key: newKey(pHex, nil, src), kind: pHex, hex: toks, private: mods["private"], hexSize: hp.n}
 	if p.branches = numberBranches(toks, 0); p.branches > maxHexBranches {
 		return nil, unsupported("%s: hex string with more than %d variable jumps and alternatives", id, maxHexBranches)
 	}
@@ -980,7 +1100,7 @@ func (p *pattern) findHex(s *scan, limit int) []match {
 	try := func(start int) {
 		h.clock.tick()
 		if end, ok := h.seq(p.hex, start, done); ok {
-			out = append(out, match{start, end - start})
+			out = append(out, match{int32(start), int32(end - start)})
 		}
 	}
 	if len(p.anchor) > 0 {
