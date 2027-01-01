@@ -46,6 +46,8 @@ type Env struct {
 	// HTTPProbes adds the requests that look like an attack: xmlrpc.php
 	// and the enumeration of users.
 	HTTPProbes bool
+	// hosts shares the addresses of the sites among checks.
+	hosts *siteHosts
 }
 
 // NewEnv returns an Env with production defaults.
@@ -54,6 +56,7 @@ func NewEnv() *Env {
 		HTTP:               &http.Client{Timeout: 30 * time.Second},
 		WordPressAPI:       "https://api.wordpress.org",
 		WordPressDownloads: "https://downloads.wordpress.org",
+		hosts:              &siteHosts{},
 	}
 }
 

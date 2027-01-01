@@ -2,6 +2,7 @@ package checks
 
 import (
 	"encoding/gob"
+	"errors"
 	"io/fs"
 	"os"
 	"time"
@@ -83,6 +84,17 @@ func (s *uploadsState) save(complete bool, started time.Time, flagged map[string
 	out := uploadsState{Version: uploadsCacheVersion, Checked: s.Checked, Flagged: flagged}
 	if complete {
 		out.Checked = started.Add(-uploadsMargin).UnixNano()
+	} else {
+		// The files not reached this time would count as clean: they are
+		// older than the mark, which does not move.
+		for path, key := range s.Flagged {
+			if _, ok := flagged[path]; ok {
+				continue
+			}
+			if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+				flagged[path] = key
+			}
+		}
 	}
 	writeGob(s.path, out)
 }

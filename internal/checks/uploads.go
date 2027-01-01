@@ -8,8 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
-	"sort"
 	"strings"
 	"time"
 
@@ -35,12 +33,13 @@ type UploadsPHP struct {
 	// since then are not read again ("" = none). PHP files, .htaccess and
 	// other files with findings of their own are always read.
 	dir string
+	env *Env
 }
 
 // NewUploadsPHP returns the uploads check, keeping its state in the state
 // directory of env.
 func NewUploadsPHP(env *Env) *UploadsPHP {
-	u := &UploadsPHP{}
+	u := &UploadsPHP{env: env}
 	if env != nil && env.StateDir != "" {
 		u.dir = filepath.Join(env.StateDir, "uploads-state")
 	}
@@ -59,7 +58,7 @@ func (u UploadsPHP) Close() error {
 
 func (UploadsPHP) ID() string { return "uploads-php" }
 
-func (u UploadsPHP) Run(_ context.Context, site discovery.Site) ([]findings.Finding, error) {
+func (u UploadsPHP) Run(ctx context.Context, site discovery.Site) ([]findings.Finding, error) {
 	if site.ContentDir == "" {
 		return nil, errors.New("content directory unknown: uploads not checked")
 	}
@@ -77,9 +76,10 @@ func (u UploadsPHP) Run(_ context.Context, site discovery.Site) ([]findings.Find
 
 	var (
 		phpFiles, hidden, disguised, infos []findings.Finding
-		malwareHtaccess                    []string
+		htaccess                           []htaccessHit
 		unreadable                         int
 	)
+	reviewer := newHtaccessReviewer(ctx, u.env, site)
 	add := func(sev findings.Severity, path, msg string) findings.Finding {
 		return findings.Finding{Severity: sev, Check: u.ID(), Site: site.WebRoot, Path: path, Message: msg}
 	}
@@ -92,10 +92,14 @@ func (u UploadsPHP) Run(_ context.Context, site discovery.Site) ([]findings.Find
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() {
-			return nil
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 		name := strings.ToLower(d.Name())
+		// Apache follows a linked .htaccess.
+		if !d.Type().IsRegular() && !(name == ".htaccess" && d.Type()&fs.ModeSymlink != 0) {
+			return nil
+		}
 		switch {
 		case isPHP(name):
 			benign, err := benignPHP(path)
@@ -117,15 +121,18 @@ func (u UploadsPHP) Run(_ context.Context, site discovery.Site) ([]findings.Find
 		case name == ".user.ini" || name == "php.ini":
 			phpFiles = append(phpFiles, add(findings.High, path, "PHP configuration file in uploads: it can load code on every request (auto_prepend_file)"))
 		case name == ".htaccess":
-			enables, err := htaccessEnablesPHP(path)
-			if data, rerr := readSmall(path, 256<<10); rerr == nil && malwareAllowList(data) != nil {
-				malwareHtaccess = append(malwareHtaccess, path)
-				return nil
+			// One finding per file, with everything found in it.
+			v := reviewer.review(path)
+			var msgs []string
+			if v.enablesPHP {
+				v.severity = max(v.severity, findings.High)
+				msgs = append(msgs, ".htaccess in uploads makes the web server execute PHP")
 			}
-			if err != nil {
-				unreadable++
-			} else if enables {
-				phpFiles = append(phpFiles, add(findings.High, path, ".htaccess in uploads makes the web server execute PHP"))
+			if v.threats != "" {
+				msgs = append(msgs, v.threats)
+			}
+			if v.allowList || len(msgs) > 0 {
+				htaccess = append(htaccess, htaccessHit{path: path, verdict: v, message: strings.Join(msgs, "; ")})
 			}
 		case strings.Contains(name, ".php."):
 			hidden = append(hidden, add(findings.Medium, path, "file name hides a PHP extension"))
@@ -140,54 +147,36 @@ func (u UploadsPHP) Run(_ context.Context, site discovery.Site) ([]findings.Find
 		return nil
 	})
 
-	var out []findings.Finding
-	// The malware writes its .htaccess in every directory: one finding.
-	switch n := len(malwareHtaccess); {
-	case n == 1:
-		out = append(out, add(findings.Critical, malwareHtaccess[0], ".htaccess allows only a list of PHP files: the signature of known malware"))
-	case n > 1:
-		sort.Strings(malwareHtaccess)
-		out = append(out, add(findings.Critical, malwareHtaccess[0],
-			fmt.Sprintf("%d .htaccess files in uploads allow only a list of PHP files: the signature of known malware", n)))
+	if err == nil {
+		err = ctx.Err()
 	}
+
+	var out []findings.Finding
+	out = append(out, reportHtaccess(htaccess, add(findings.High, dir, ""), ".htaccess allows only a list of PHP files: the signature of known malware",
+		"%d .htaccess files in uploads allow only a list of PHP files: the signature of known malware")...)
 	out = append(out, capFindings(disguised, add(findings.Critical, dir, ""), "more files with hidden PHP code in uploads")...)
 	out = append(out, capFindings(phpFiles, add(findings.High, dir, ""), "more PHP files in uploads")...)
 	out = append(out, capFindings(hidden, add(findings.Medium, dir, ""), "more files hiding a PHP extension in uploads")...)
 	out = append(out, infos...)
 
 	// Only a complete walk moves the mark: files that could not be read
-	// are read again next time.
+	// are read again next time. The .htaccess files always are.
 	state.save(err == nil && unreadable == 0, started, flagged)
 
 	if err != nil {
 		return out, err
 	}
+	var problems []string
 	if unreadable > 0 {
-		return out, fmt.Errorf("%d files or directories in uploads could not be read", unreadable)
+		problems = append(problems, fmt.Sprintf("%d files or directories in uploads could not be read", unreadable))
+	}
+	if g := reviewer.gap(); g != "" {
+		problems = append(problems, g)
+	}
+	if len(problems) > 0 {
+		return out, errors.New(strings.Join(problems, "; "))
 	}
 	return out, nil
-}
-
-// enablePHP matches Apache directives that hand files to the PHP engine.
-// Only the handler or type name counts: "AddHandler cgi-script .php" with
-// "Options -ExecCGI" is the snippet (used by Wordfence, among others) that
-// DISABLES PHP in uploads.
-var enablePHP = regexp.MustCompile(`(?im)^\s*(AddHandler|SetHandler|AddType|ForceType)\s+["']?[^\s"']*(php|x-httpd)`)
-
-// htaccessEnablesPHP reports whether an .htaccess file turns on PHP
-// execution, the usual way to run a payload uploaded as an image. An
-// .htaccess that blocks PHP (common hardening) is fine.
-func htaccessEnablesPHP(path string) (bool, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return false, err
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, 64<<10))
-	if err != nil {
-		return false, err
-	}
-	return enablePHP.Match(data), nil
 }
 
 // knownUploadsPHP are PHP files that plugins keep in uploads on purpose,

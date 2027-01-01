@@ -43,3 +43,19 @@ func FuzzPHPContent(f *testing.F) {
 		malwareAllowList(data)
 	})
 }
+
+func FuzzHtaccess(f *testing.F) {
+	for _, s := range []string{
+		lockHtaccess, wordfenceHtaccess, googleRedirect,
+		"php_value auto_prepend_file \\\n\"/tmp/x.php\"",
+		"<FilesMatch \"\\.(ico|php)$\">\nSetHandler application/x-httpd-php\n</FilesMatch>",
+		"<If \"%{HTTP_REFERER} =~ /google/ && -f '/x'\">\nRedirect / http://evil.example/\n</If>",
+		"RewriteCond %{HTTP_REFERER} ^(?!x(y)\\)) [NC", "AddHandler php-script .ico .", "<", "</", "\\", "RewriteRule \"",
+	} {
+		f.Add([]byte(s))
+	}
+	r := reviewerFor("example.com")
+	f.Fuzz(func(t *testing.T, data []byte) {
+		r.threats(data)
+	})
+}

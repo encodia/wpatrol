@@ -100,13 +100,8 @@ func (h *HTTPCheck) Run(ctx context.Context, site discovery.Site) ([]findings.Fi
 // homeURL returns the address of the main site: WP_HOME when the
 // configuration defines it, otherwise the home option of the database.
 func homeURL(ctx context.Context, site discovery.Site) (string, error) {
-	// As WordPress does, WP_HOME wins over the database: Bedrock and
-	// Radicle define it from .env, and the option may still hold the
-	// address of an earlier environment.
-	if consts, err := wpdb.Constants(site); err == nil {
-		if c, ok := consts["WP_HOME"]; ok && c.Known && strings.TrimSpace(c.Value) != "" {
-			return strings.TrimSpace(c.Value), nil
-		}
+	if home, _ := configuredHome(site); home != "" {
+		return home, nil
 	}
 	urls, err := SiteURLs(ctx, site)
 	if err != nil {
@@ -116,6 +111,21 @@ func homeURL(ctx context.Context, site discovery.Site) (string, error) {
 		return u, nil
 	}
 	return urls["1/siteurl"], nil
+}
+
+// configuredHome returns WP_HOME ("" when the configuration does not say it),
+// and whether the site is a network. As WordPress does, WP_HOME wins over
+// the database: Bedrock and Radicle define it from .env, and the option may
+// still hold the address of an earlier environment.
+func configuredHome(site discovery.Site) (home string, network bool) {
+	consts, err := wpdb.Constants(site)
+	if err != nil {
+		return "", false
+	}
+	if c := consts["WP_HOME"]; c.Known {
+		home = strings.TrimSpace(c.Value)
+	}
+	return home, consts["MULTISITE"].On()
 }
 
 type httpAnswer struct {

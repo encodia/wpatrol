@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -179,18 +178,10 @@ func TestHtaccessEnablesPHP(t *testing.T) {
 		"<FilesMatch \\.ico$>\nSetHandler application/x-httpd-php\n</FilesMatch>\n": true,
 		"ForceType 'application/x-httpd-php'\n":                                     true,
 	}
-	dir := t.TempDir()
-	i := 0
 	for content, want := range cases {
-		i++
-		p := filepath.Join(dir, fmt.Sprintf("%d.htaccess", i))
-		write(t, p, content)
-		got, err := htaccessEnablesPHP(p)
-		if err != nil {
-			t.Fatal(err)
-		}
+		_, got := htaccessThreats([]byte(content))
 		if got != want {
-			t.Errorf("htaccessEnablesPHP(%q) = %v, want %v", content, got, want)
+			t.Errorf("htaccessThreats(%q): enables PHP = %v, want %v", content, got, want)
 		}
 	}
 }
