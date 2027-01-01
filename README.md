@@ -919,6 +919,21 @@ sudo wpatrol report --json
 
 Events record what changes from one scan to the next; reports are the whole picture of every scan.
 
+**Fields of a finding** in the JSON output and in the reports. All but the first line are left out when empty:
+
+| Field | What it is |
+|---|---|
+| `severity`, `category`, `check`, `site`, `path`, `message` | The problem, as shown in a terminal |
+| `id` | The identity of the problem, the same in every scan |
+| `title` | What to do or what is wrong, in a few words, with no path and no address |
+| `reason`, `fix` | Why it matters, and what to do |
+| `command` | A command that fixes it, when there is an exact one (`chmod 640 …`) |
+| `component`, `installed` | The software concerned (`plugin/<slug>`, `theme/<slug>`, `core/wordpress`) and its version |
+| `fixed_in` | The version that fixes every known vulnerability; missing when one has no fix |
+| `cve`, `cvss`, `url` | Of the most severe vulnerability: identifier, score, advisory |
+
+Each site in `sites` has its `owner`, the system user of its files. Some texts contain names chosen by others (plugins, files): escape them before showing them in a page.
+
 ### Events and Wazuh
 
 Notifications tell a person what changed. **Events** are the same information for a console like Wazuh, which correlates them with the other security events of the servers, and they are wpatrol's log too. They are turned on in the configuration:
@@ -932,7 +947,7 @@ events:
 At every scan wpatrol appends one JSON object per line to the file:
 
 - `scan`: the summary of the scan (sites, problems by severity, checks that could not run, duration). If it stops arriving, wpatrol is not running;
-- `finding.new` and `finding.resolved`: a problem that appears or goes away, with severity, category, check, site, path and message. `id` is the same in every event of a problem, and in the JSON output and the reports. A problem that becomes more severe is a `finding.new` again, with the same `id` and the original `first_seen`;
+- `finding.new` and `finding.resolved`: a problem that appears or goes away, with severity, category, check, site, path and message. `id` is the same in every event of a problem, and in the JSON output and the reports. A problem that becomes more severe is a `finding.new` again, with the same `id` and the original `first_seen`. The events of findings also have the `owner` of the site and the [fields](#full-results-of-the-scans) `title`, `reason`, `fix`, `command`, `url`, `component`, `installed`, `fixed_in`, `cve` and `cvss`, when they apply;
 - `unchecked.new` and `unchecked.resolved`: a check that could not run on a site, or that works again.
 
 ```json

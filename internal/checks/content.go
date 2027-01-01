@@ -125,11 +125,11 @@ func ruleFile(data []byte, size int64) yara.File {
 	return f
 }
 
-// describe returns the severity, key and message of a cached result.
-func (c *ContentMalware) describe(result string) (sev findings.Severity, key, msg string) {
+// describe returns the severity, kind and message of a cached result.
+func (c *ContentMalware) describe(result string) (sev findings.Severity, k kind, msg string) {
 	idx, isRule := strings.CutPrefix(result, rulePrefix)
 	if !isRule {
-		return signatureSeverity(result), "signature " + result, "malware signature: " + result
+		return signatureSeverity(result), malwareFile.plus(result).because("It matches the signature of known malware: " + result + "."), "malware signature: " + result
 	}
 	i, _ := strconv.Atoi(idx)
 	var r *yara.Rule
@@ -137,9 +137,9 @@ func (c *ContentMalware) describe(result string) (sev findings.Severity, key, ms
 		r = c.rules.Rule(i)
 	}
 	if r == nil {
-		return findings.High, "rule", "malware rule (YARA)"
+		return findings.High, malwareRule.because("It matches one of the external malware rules."), "malware rule (YARA)"
 	}
-	return ruleSeverity(r), "rule " + r.Name, ruleMessage(r)
+	return ruleSeverity(r), malwareRule.plus(r.Name).because("It matches the external rule " + shownN(r.Name, 100) + "."), ruleMessage(r)
 }
 
 // ruleSeverity is the severity a rule declares in its meta section
@@ -336,10 +336,10 @@ func (c *ContentMalware) Run(ctx context.Context, site discovery.Site) ([]findin
 			cache.put(path, key, result)
 		}
 		if result != "" {
-			sev, key, msg := c.describe(result)
-			hits = append(hits, findings.Finding{
-				Severity: sev, Check: c.ID(), Site: site.WebRoot, Key: key, Path: path, Message: msg,
-			})
+			sev, k, msg := c.describe(result)
+			hits = append(hits, k.named(path).of(findings.Finding{
+				Severity: sev, Check: c.ID(), Site: site.WebRoot, Path: path, Message: msg,
+			}))
 		}
 		return nil
 	}

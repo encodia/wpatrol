@@ -174,8 +174,8 @@ func (s SensitiveFiles) Run(ctx context.Context, site discovery.Site) ([]finding
 		backups    = map[string][]string{} // backup directory -> files
 		unreadable int
 	)
-	add := func(sev findings.Severity, key, path, msg string) {
-		out = append(out, findings.Finding{Severity: sev, Check: s.ID(), Site: site.WebRoot, Key: key, Path: path, Message: msg})
+	add := func(sev findings.Severity, k kind, path, msg string) {
+		out = append(out, k.of(findings.Finding{Severity: sev, Check: s.ID(), Site: site.WebRoot, Path: path, Message: msg}))
 	}
 
 	webRoot := resolveDir(site.WebRoot)
@@ -289,9 +289,9 @@ func (s SensitiveFiles) Run(ctx context.Context, site discovery.Site) ([]finding
 			if !inWeb {
 				switch kind {
 				case kindDump:
-					add(findings.Low, "dump", path, fmt.Sprintf("database dump (%s) left in the project: not reachable from the web, but a copy of the data that is easy to forget", size))
+					add(findings.Low, projectDump, path, fmt.Sprintf("database dump (%s) left in the project: not reachable from the web, but a copy of the data that is easy to forget", size))
 				case kindArchive:
-					add(findings.Low, "archive", path, fmt.Sprintf("archive (%s) left in the project: not reachable from the web, but often a forgotten backup", size))
+					add(findings.Low, projectArchive, path, fmt.Sprintf("archive (%s) left in the project: not reachable from the web, but often a forgotten backup", size))
 				}
 				return nil
 			}
@@ -299,9 +299,9 @@ func (s SensitiveFiles) Run(ctx context.Context, site discovery.Site) ([]finding
 			switch kind {
 			case kindConfigCopy:
 				if contains(path, []byte("db_password")) {
-					add(findings.Critical, "config copy", path, "copy of wp-config.php served as plain text: the database password and the keys can be downloaded")
+					add(findings.Critical, webConfigPass, path, "copy of wp-config.php served as plain text: the database password and the keys can be downloaded")
 				} else {
-					add(findings.High, "config copy", path, "copy of the configuration served as plain text")
+					add(findings.High, webConfig, path, "copy of the configuration served as plain text")
 				}
 				return nil
 			case kindEnv:
@@ -315,11 +315,11 @@ func (s SensitiveFiles) Run(ctx context.Context, site discovery.Site) ([]finding
 					// Shipped by a library for its own tests (e.g. credis'
 					// testenv/.env in Redis Object Cache): the same for every
 					// site, with no secret of this one.
-					add(findings.Low, "env", path, ".env of the tests of a library, shipped with a plugin or theme: no secret of the site, but it can be downloaded unless the web server denies it")
+					add(findings.Low, webEnvLibrary, path, ".env of the tests of a library, shipped with a plugin or theme: no secret of the site, but it can be downloaded unless the web server denies it")
 				case envSecret.Match(data):
-					add(findings.Critical, "env", path, ".env file with passwords or keys inside the web root: it can be downloaded unless the web server denies it")
+					add(findings.Critical, webEnvSecret, path, ".env file with passwords or keys inside the web root: it can be downloaded unless the web server denies it")
 				case !inCode(path):
-					add(findings.Medium, "env", path, ".env file inside the web root: it can be downloaded unless the web server denies it")
+					add(findings.Medium, webEnv, path, ".env file inside the web root: it can be downloaded unless the web server denies it")
 				}
 				return nil
 			}
@@ -332,13 +332,13 @@ func (s SensitiveFiles) Run(ctx context.Context, site discovery.Site) ([]finding
 				// Plugins and themes ship archives (demo content) and SQL
 				// schemas; only real dumps are reported.
 				if kind == kindDump && looksLikeDump(path) {
-					add(findings.High, "dump", path, fmt.Sprintf("database dump (%s) inside the web root: it can be downloaded", size))
+					add(findings.High, webDump, path, fmt.Sprintf("database dump (%s) inside the web root: it can be downloaded", size))
 				}
 				return nil
 			}
 			switch kind {
 			case kindDump:
-				add(findings.High, "dump", path, fmt.Sprintf("database dump (%s) inside the web root: it can be downloaded", size))
+				add(findings.High, webDump, path, fmt.Sprintf("database dump (%s) inside the web root: it can be downloaded", size))
 			case kindArchive:
 				// Archives in uploads are often meant to be downloaded.
 				if uploads != "" && strings.HasPrefix(path, uploads+string(filepath.Separator)) {
@@ -347,7 +347,7 @@ func (s SensitiveFiles) Run(ctx context.Context, site discovery.Site) ([]finding
 						return nil
 					}
 				}
-				add(findings.Medium, "archive", path, fmt.Sprintf("archive (%s) inside the web root, often a site backup: it can be downloaded", size))
+				add(findings.Medium, webArchive, path, fmt.Sprintf("archive (%s) inside the web root, often a site backup: it can be downloaded", size))
 			}
 			return nil
 		}
@@ -377,7 +377,7 @@ func (s SensitiveFiles) Run(ctx context.Context, site discovery.Site) ([]finding
 		if n > 1 {
 			what = fmt.Sprintf("%d backups", n)
 		}
-		add(findings.Low, "backups "+tool, dir, fmt.Sprintf("%s made by %s inside the web root: they are protected only by an .htaccess file, which nginx ignores; make sure the web server denies this directory, or keep backups off the server", what, tool))
+		add(findings.Low, webBackups.plus(tool), dir, fmt.Sprintf("%s made by %s inside the web root: they are protected only by an .htaccess file, which nginx ignores; make sure the web server denies this directory, or keep backups off the server", what, tool))
 	}
 
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Path < out[j].Path })

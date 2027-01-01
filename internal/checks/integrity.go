@@ -319,13 +319,13 @@ func (c *PluginIntegrity) compareOfficial(ctx context.Context, site discovery.Si
 			modified = append(modified, rel)
 		}
 	}
-	add := func(sev findings.Severity, key string, list []string, msg string) []findings.Finding {
-		return c.report(site, cp, sev, key, list, msg)
+	add := func(sev findings.Severity, k kind, list []string, msg string) []findings.Finding {
+		return c.report(site, cp, sev, k, list, msg)
 	}
 	var out []findings.Finding
-	out = append(out, add(findings.Critical, "modified", modified, "file differs from the official release on wordpress.org")...)
-	out = append(out, add(findings.High, "added", added, "PHP file not in the official release on wordpress.org")...)
-	out = append(out, add(findings.High, "modified", modifiedJS, "JavaScript file differs from the official release on wordpress.org")...)
+	out = append(out, add(findings.Critical, fileModified, modified, "file differs from the official release on wordpress.org")...)
+	out = append(out, add(findings.High, fileAdded, added, "PHP file not in the official release on wordpress.org")...)
+	out = append(out, add(findings.High, fileModified, modifiedJS, "JavaScript file differs from the official release on wordpress.org")...)
 	return out
 }
 
@@ -353,33 +353,41 @@ func (c *PluginIntegrity) compareBaseline(site discovery.Site, cp component, bas
 	}
 	since := ref.Recorded.Local().Format("2006-01-02")
 	hint := " (approve with: wpatrol approve " + site.Name + ")"
+	known := approveFix(site.Name, treatAsAttack)
+	changedKind, newKind := fileChanged.plus(since).fixedBy(known), fileNew.plus(since).fixedBy(known)
 	// The date of the reference is part of the keys: after an approval, a
 	// new change is a new problem.
 	var out []findings.Finding
-	out = append(out, c.report(site, cp, findings.High, "changed since "+since, changed, "file changed since "+since+" without a new version or deploy"+hint)...)
-	out = append(out, c.report(site, cp, findings.High, "added since "+since, added, "PHP file added since "+since+" without a new version or deploy"+hint)...)
-	out = append(out, c.report(site, cp, findings.Medium, "changed since "+since, changedJS, "JavaScript file changed or added since "+since+" without a new version or deploy"+hint)...)
+	out = append(out, c.report(site, cp, findings.High, changedKind, changed, "file changed since "+since+" without a new version or deploy"+hint)...)
+	out = append(out, c.report(site, cp, findings.High, newKind, added, "PHP file added since "+since+" without a new version or deploy"+hint)...)
+	out = append(out, c.report(site, cp, findings.Medium, changedKind, changedJS, "JavaScript file changed or added since "+since+" without a new version or deploy"+hint)...)
 	return out
 }
 
 // report makes one finding per file, up to perComponent, then one for the
 // rest.
-func (c *PluginIntegrity) report(site discovery.Site, cp component, sev findings.Severity, key string, rels []string, msg string) []findings.Finding {
+func (c *PluginIntegrity) report(site discovery.Site, cp component, sev findings.Severity, k kind, rels []string, msg string) []findings.Finding {
 	sort.Strings(rels)
 	dir := cp.path
 	if info, err := os.Stat(cp.path); err == nil && !info.IsDir() {
 		dir = filepath.Dir(cp.path)
 	}
+	name, details := "mu-plugins", findings.Details{}
+	if cp.kind != "mu-plugins" {
+		name = cp.name
+		details.Component, details.Installed = cp.kind+"/"+cp.slug, cp.version
+	}
 	var out []findings.Finding
 	for i, rel := range rels {
 		if i == perComponent {
-			out = append(out, findings.Finding{Severity: sev, Check: c.ID(), Site: site.WebRoot, Path: cp.path,
-				Key:     moreKey(c.ID(), key+" "+sev.String(), len(rels)-perComponent),
-				Message: fmt.Sprintf("%s: %d more files: %s", cp.label(), len(rels)-perComponent, msg)})
+			n := len(rels) - perComponent
+			more := moreKind(c.ID(), k.key+" "+sev.String(), fmt.Sprintf("%d more files of %s to check", n, inTitle(name)), n)
+			out = append(out, more.of(findings.Finding{Severity: sev, Check: c.ID(), Site: site.WebRoot, Path: cp.path,
+				Message: fmt.Sprintf("%s: %d more files: %s", cp.label(), n, msg), Details: details}))
 			break
 		}
-		out = append(out, findings.Finding{Severity: sev, Check: c.ID(), Site: site.WebRoot,
-			Path: filepath.Join(dir, filepath.FromSlash(rel)), Key: key, Message: cp.label() + ": " + msg})
+		out = append(out, k.about(name).of(findings.Finding{Severity: sev, Check: c.ID(), Site: site.WebRoot,
+			Path: filepath.Join(dir, filepath.FromSlash(rel)), Message: cp.label() + ": " + msg, Details: details}))
 	}
 	return out
 }

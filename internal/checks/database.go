@@ -115,7 +115,7 @@ func URLChanges(approved, current map[string]string, names map[int64]string) []U
 			where = fmt.Sprintf(" of site %s (%s)", blog, n)
 		}
 		out = append(out, URLChange{
-			Key:     fmt.Sprintf("address %s from %s to %s", k, old, current[k]),
+			Key:     fmt.Sprintf("%s from %s to %s", k, old, current[k]),
 			Message: fmt.Sprintf("%s%s changed from %s to %s", what, where, old, current[k]),
 		})
 	}
@@ -137,8 +137,8 @@ func (c *Database) Run(ctx context.Context, site discovery.Site) ([]findings.Fin
 		return nil, err
 	}
 	defer sdb.db.Close()
-	add := func(sev findings.Severity, key, msg string) findings.Finding {
-		return findings.Finding{Severity: sev, Check: c.ID(), Site: site.WebRoot, Key: key, Message: msg}
+	add := func(sev findings.Severity, k kind, msg string) findings.Finding {
+		return k.of(findings.Finding{Severity: sev, Check: c.ID(), Site: site.WebRoot, Message: msg})
 	}
 	names := map[int64]string{}
 	for _, b := range sdb.blogs {
@@ -156,7 +156,7 @@ func (c *Database) Run(ctx context.Context, site discovery.Site) ([]findings.Fin
 		c.store.Set(siteKey, dbscan.URLRecord{URLs: urls, ApprovedAt: time.Now()})
 	} else {
 		for _, ch := range URLChanges(rec.URLs, urls, names) {
-			out = append(out, add(findings.High, ch.Key, ch.Message+" (approve with: wpatrol approve "+site.Name+")"))
+			out = append(out, add(findings.High, dbAddress.plus(ch.Key).fixedBy(approveFix(site.Name, "restore the address and "+treatAsAttack)), ch.Message+" (approve with: wpatrol approve "+site.Name+")"))
 		}
 	}
 
@@ -167,10 +167,10 @@ func (c *Database) Run(ctx context.Context, site discovery.Site) ([]findings.Fin
 	}
 	var injected []findings.Finding
 	for _, it := range items {
-		injected = append(injected, add(it.Severity, "code "+it.Where+" "+it.What+" "+it.Excerpt, fmt.Sprintf("%s in the database, %s: %s", it.What, it.Where, it.Excerpt)))
+		injected = append(injected, add(it.Severity, dbCode.plus(it.Where+" "+it.What+" "+it.Excerpt).because(sentence(it.What)+" in the content or the options of the site."), fmt.Sprintf("%s in the database, %s: %s", it.What, it.Where, it.Excerpt)))
 	}
 	findings.Sort(injected)
-	out = append(out, capFindings(injected, add(findings.High, "", ""), "more database rows with injected code")...)
+	out = append(out, capFindings(injected, add(findings.High, noKind, ""), "more database rows with injected code")...)
 
 	// Active plugins: an entry outside the plugins directory runs any file.
 	active, err := dbscan.ActivePlugins(ctx, sdb.db, sdb.creds, sdb.blogs, sdb.multisite)
@@ -180,10 +180,10 @@ func (c *Database) Run(ctx context.Context, site discovery.Site) ([]findings.Fin
 	for _, e := range active {
 		switch {
 		case strings.Contains(e, "..") || strings.HasPrefix(e, "/") || strings.Contains(e, "\\") || !strings.HasSuffix(strings.ToLower(e), ".php"):
-			out = append(out, add(findings.High, "plugin outside "+e, fmt.Sprintf("active plugin entry %q points outside the plugins directory: WordPress loads that file on every request", e)))
+			out = append(out, add(findings.High, dbPluginPath.plus(e), fmt.Sprintf("active plugin entry %q points outside the plugins directory: WordPress loads that file on every request", e)))
 		case site.ContentDir != "":
 			if _, err := os.Stat(filepath.Join(site.ContentDir, "plugins", filepath.FromSlash(e))); os.IsNotExist(err) {
-				out = append(out, add(findings.Low, "plugin missing "+e, fmt.Sprintf("active plugin %q not found on disk: a leftover in the database (deactivate it from the dashboard, or with WP-CLI)", e)))
+				out = append(out, add(findings.Low, dbPluginGone.plus(e), fmt.Sprintf("active plugin %q not found on disk: a leftover in the database (deactivate it from the dashboard, or with WP-CLI)", e)))
 			}
 		}
 	}

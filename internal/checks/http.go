@@ -231,16 +231,18 @@ func (h *HTTPCheck) Review(ctx context.Context, site discovery.Site, earlier []f
 			if f.Severity > findings.Critical {
 				f.Severity = findings.Critical
 			}
+			f.Reason = "Anyone can download it: confirmed with a request."
 			f.Message += fmt.Sprintf(" [confirmed: %s is downloadable]", u)
 		case a.denied():
 			f.Severity = findings.Low
+			f.Reason = "The web server does not serve it, but it is still on the server."
 			f.Message += fmt.Sprintf(" [the web server does not serve it (HTTP %d at %s): it is still a copy on the server to remove]", a.status, u)
 		}
 		out = append(out, f)
 	}
 
-	add := func(sev findings.Severity, key, msg string) {
-		out = append(out, findings.Finding{Severity: sev, Check: h.ID(), Site: site.WebRoot, Key: key, Message: msg})
+	add := func(sev findings.Severity, k kind, msg string) {
+		out = append(out, k.of(findings.Finding{Severity: sev, Check: h.ID(), Site: site.WebRoot, Message: msg}))
 	}
 	try := func(u string) (httpAnswer, bool) {
 		a, err := h.get(ctx, u, false)
@@ -258,11 +260,11 @@ func (h *HTTPCheck) Review(ctx context.Context, site discovery.Site, earlier []f
 		if a, ok := try(uploads + "wpatrol-" + randomHex() + ".php"); ok {
 			b := string(bytes.TrimSpace(a.body))
 			if strings.Contains(b, "No input file specified") || b == "File not found." {
-				add(findings.Medium, "php in uploads", fmt.Sprintf("requests for .php files in uploads reach PHP (%s answers %q): a PHP file uploaded there would run. Deny PHP in the uploads directory, and pass to PHP only files that exist (try_files $uri =404 in nginx)", uploads, b))
+				add(findings.Medium, httpPHP, fmt.Sprintf("requests for .php files in uploads reach PHP (%s answers %q): a PHP file uploaded there would run. Deny PHP in the uploads directory, and pass to PHP only files that exist (try_files $uri =404 in nginx)", uploads, b))
 			}
 		}
 		if a, ok := try(uploads); ok && a.status == http.StatusOK && reIndexOf.Match(a.body) {
-			add(findings.Medium, "directory listing", fmt.Sprintf("directory listing is on: %s lists the uploaded files, private ones included. Turn off autoindex (nginx) or Options Indexes (Apache)", uploads))
+			add(findings.Medium, httpListing, fmt.Sprintf("directory listing is on: %s lists the uploaded files, private ones included. Turn off autoindex (nginx) or Options Indexes (Apache)", uploads))
 		}
 	}
 
@@ -277,9 +279,9 @@ func (h *HTTPCheck) Review(ctx context.Context, site discovery.Site, earlier []f
 }
 
 // runProbes checks XML-RPC and the enumeration of users.
-func (h *HTTPCheck) runProbes(base *url.URL, try func(string) (httpAnswer, bool), add func(sev findings.Severity, key, msg string)) {
+func (h *HTTPCheck) runProbes(base *url.URL, try func(string) (httpAnswer, bool), add func(sev findings.Severity, k kind, msg string)) {
 	if a, ok := try(join(base, "xmlrpc.php")); ok && a.status == http.StatusMethodNotAllowed && bytes.Contains(a.body, []byte("XML-RPC server accepts POST requests only")) {
-		add(findings.Low, "xml-rpc", "XML-RPC is on (xmlrpc.php): it allows trying many passwords in one request. Turn it off if no app or service uses it (Jetpack and the WordPress apps do)")
+		add(findings.Low, httpXMLRPC, "XML-RPC is on (xmlrpc.php): it allows trying many passwords in one request. Turn it off if no app or service uses it (Jetpack and the WordPress apps do)")
 	}
 
 	// User enumeration: the logins of administrators are half of what an
@@ -310,7 +312,7 @@ func (h *HTTPCheck) runProbes(base *url.URL, try func(string) (httpAnswer, bool)
 		if len(users) > 5 {
 			users = append(users[:5], "…")
 		}
-		add(findings.Low, "user names", fmt.Sprintf("user names can be listed through %s: %s. They are often the logins: use strong passwords and two-factor authentication, or block the enumeration",
+		add(findings.Low, httpUsers, fmt.Sprintf("user names can be listed through %s: %s. They are often the logins: use strong passwords and two-factor authentication, or block the enumeration",
 			strings.Join(how, " and "), strings.Join(users, ", ")))
 	}
 }

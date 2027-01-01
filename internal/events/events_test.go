@@ -236,3 +236,24 @@ func TestBuildFollowsTheProblem(t *testing.T) {
 		t.Errorf("the ID changed: %+v", evs[1])
 	}
 }
+
+func TestEventDetails(t *testing.T) {
+	rep := report([]findings.Finding{{Severity: findings.High, Check: "vulnerabilities", Site: "/srv/a", Key: "k", Message: "m",
+		Details: findings.Details{Title: "Update Shop to 2.0", CVSS: 9.8}}}, nil)
+	rep.Sites[0].Owner = "acme"
+	st := &State{Problems: map[string]Problem{}}
+	Build(st, rep, Run{})
+	evs := Build(st, report(nil, nil), Run{})
+	if len(evs) != 2 {
+		t.Fatalf("%d events", len(evs))
+	}
+	data, err := json.Marshal(evs[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"event":"finding.resolved"`, `"message":"m"`, `"owner":"acme"`, `"title":"Update Shop to 2.0"`, `"cvss":9.8`} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("missing %s in %s", want, data)
+		}
+	}
+}

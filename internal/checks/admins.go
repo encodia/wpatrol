@@ -56,8 +56,8 @@ func (c *AdminUsers) Run(ctx context.Context, site discovery.Site) ([]findings.F
 	if err != nil {
 		return nil, err
 	}
-	add := func(sev findings.Severity, key, msg string) findings.Finding {
-		return findings.Finding{Severity: sev, Check: c.ID(), Site: site.WebRoot, Key: key, Message: msg}
+	add := func(sev findings.Severity, k kind, msg string) findings.Finding {
+		return k.of(findings.Finding{Severity: sev, Check: c.ID(), Site: site.WebRoot, Message: msg})
 	}
 	siteKey := admins.Key(site)
 	rec, ok := c.store.Get(siteKey)
@@ -65,7 +65,7 @@ func (c *AdminUsers) Run(ctx context.Context, site discovery.Site) ([]findings.F
 	switch {
 	case !ok:
 		c.store.Set(siteKey, admins.Record{Approved: snap, ApprovedAt: time.Now(), Initial: true})
-		out = append(out, add(findings.Medium, "first check", initialMessage(snap)))
+		out = append(out, add(findings.Medium, adminsFirst, initialMessage(snap)))
 	default:
 		// References recorded before application passwords were checked
 		// take the current ones: they are not new.
@@ -74,11 +74,11 @@ func (c *AdminUsers) Run(ctx context.Context, site discovery.Site) ([]findings.F
 			c.store.Set(siteKey, rec)
 		}
 		for _, ch := range admins.Diff(rec.Approved, snap) {
-			out = append(out, add(ch.Severity, ch.Key, ch.Message+" (approve with: wpatrol approve "+site.Name+")"))
+			out = append(out, add(ch.Severity, kind{key: ch.Key, title: ch.Title, reason: "Attackers create or change administrators to keep access to the site.", fix: approveFix(site.Name, treatAsAttack)}, ch.Message+" (approve with: wpatrol approve "+site.Name+")"))
 		}
 	}
 	if f, ok := withoutTwoFactor(snap); ok {
-		out = append(out, add(findings.Low, "two-factor", f))
+		out = append(out, add(findings.Low, adminsTwoFA, f))
 	}
 	return out, nil
 }

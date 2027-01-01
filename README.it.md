@@ -919,6 +919,21 @@ sudo wpatrol report --json
 
 Gli eventi registrano cosa cambia da una scansione all'altra; i report sono la fotografia completa di ogni scansione.
 
+**Campi di una segnalazione** nell'output JSON e nei report. Tutti, tranne quelli della prima riga, mancano quando sono vuoti:
+
+| Campo | Cos'è |
+|---|---|
+| `severity`, `category`, `check`, `site`, `path`, `message` | Il problema, come mostrato nel terminale |
+| `id` | L'identità del problema, la stessa a ogni scansione |
+| `title` | Cosa fare o cosa non va, in poche parole, senza percorsi né indirizzi |
+| `reason`, `fix` | Perché è importante e cosa fare |
+| `command` | Un comando che lo risolve, quando ce n'è uno esatto (`chmod 640 …`) |
+| `component`, `installed` | Il software interessato (`plugin/<slug>`, `theme/<slug>`, `core/wordpress`) e la sua versione |
+| `fixed_in` | La versione che corregge tutte le vulnerabilità note; manca quando una non ha correzione |
+| `cve`, `cvss`, `url` | Della vulnerabilità più grave: identificativo, punteggio, avviso |
+
+Ogni sito in `sites` ha il suo `owner`, l'utente di sistema dei suoi file. Alcuni testi contengono nomi scelti da altri (plugin, file): vanno trattati come testo non fidato prima di mostrarli in una pagina.
+
 ### Eventi e Wazuh
 
 Le notifiche dicono a una persona cosa è cambiato. Gli **eventi** sono la stessa informazione per una console come Wazuh, che li correla con gli altri eventi di sicurezza dei server, e sono anche il log di wpatrol. Si attivano nella configurazione:
@@ -932,7 +947,7 @@ events:
 A ogni scansione wpatrol aggiunge al file un oggetto JSON per riga:
 
 - `scan`: il riepilogo della scansione (siti, problemi per gravità, controlli non riusciti, durata). Se smette di arrivare, wpatrol non sta girando;
-- `finding.new` e `finding.resolved`: un problema nuovo o scomparso, con gravità, controllo, sito, percorso e messaggio. `id` è lo stesso in tutti gli eventi di un problema, nell'output JSON e nei report. Un problema che diventa più grave è di nuovo un `finding.new`, con lo stesso `id` e il `first_seen` originale;
+- `finding.new` e `finding.resolved`: un problema nuovo o scomparso, con gravità, controllo, sito, percorso e messaggio. `id` è lo stesso in tutti gli eventi di un problema, nell'output JSON e nei report. Un problema che diventa più grave è di nuovo un `finding.new`, con lo stesso `id` e il `first_seen` originale. Gli eventi delle segnalazioni hanno anche l'`owner` del sito e i [campi](#risultati-completi-delle-scansioni) `title`, `reason`, `fix`, `command`, `url`, `component`, `installed`, `fixed_in`, `cve` e `cvss`, quando servono;
 - `unchecked.new` e `unchecked.resolved`: un controllo che non è riuscito a girare su un sito, o che ha ripreso a funzionare.
 
 ```json

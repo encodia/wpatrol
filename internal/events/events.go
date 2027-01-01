@@ -37,6 +37,9 @@ type Event struct {
 	SiteName string `json:"site_name,omitempty"`
 	Path     string `json:"path,omitempty"`
 	Message  string `json:"message,omitempty"`
+	// Owner is the system user of the site.
+	Owner string `json:"owner,omitempty"`
+	findings.Details
 	// FirstSeen is when a problem was first found (for new problems, the
 	// time of the event).
 	FirstSeen *time.Time `json:"first_seen,omitempty"`
@@ -66,6 +69,8 @@ type Problem struct {
 	Path      string    `json:"path,omitempty"`
 	Message   string    `json:"message"`
 	FirstSeen time.Time `json:"first_seen"`
+	Owner     string    `json:"owner,omitempty"`
+	findings.Details
 }
 
 // StateFile is the name of the state in the state directory.
@@ -129,9 +134,9 @@ type Run struct {
 // the events: the scan summary first, then new and resolved problems. A
 // problem of a check that could not run on its site is not resolved.
 func Build(st *State, rep checks.Report, run Run) []Event {
-	names := map[string]string{}
+	names, owners := map[string]string{}, map[string]string{}
 	for _, s := range rep.Sites {
-		names[s.WebRoot] = s.Name
+		names[s.WebRoot], owners[s.WebRoot] = s.Name, s.Owner
 	}
 	now := run.End.Truncate(time.Millisecond)
 	base := Event{Time: now, App: "wpatrol", Server: run.Server, Version: run.Version}
@@ -151,7 +156,8 @@ func Build(st *State, rep checks.Report, run Run) []Event {
 		id := f.Identity()
 		seen[id] = true
 		p := Problem{Severity: f.Severity.String(), Category: string(f.Category), Check: f.Check,
-			Site: f.Site, SiteName: names[f.Site], Path: f.Path, Message: f.Message, FirstSeen: now}
+			Site: f.Site, SiteName: names[f.Site], Path: f.Path, Message: f.Message, FirstSeen: now,
+			Owner: owners[f.Site], Details: f.Details}
 		old, known := findings.Known(st.Problems, f)
 		worse := false
 		if known {
@@ -177,7 +183,7 @@ func Build(st *State, rep checks.Report, run Run) []Event {
 		if _, ok := st.Problems[id]; ok {
 			continue
 		}
-		p := Problem{Error: true, Check: e.Check, Site: e.Site, SiteName: names[e.Site], Message: e.Message, FirstSeen: now}
+		p := Problem{Error: true, Check: e.Check, Site: e.Site, SiteName: names[e.Site], Message: e.Message, FirstSeen: now, Owner: owners[e.Site]}
 		st.Problems[id] = p
 		out = append(out, p.event(base, id, true))
 	}
@@ -209,7 +215,7 @@ func (p Problem) event(base Event, id string, isNew bool) Event {
 	if isNew {
 		e.Event = kind + ".new"
 	}
-	e.ID = id
+	e.ID, e.Owner, e.Details = id, p.Owner, p.Details
 	first := p.FirstSeen
 	e.Severity, e.Category, e.Check, e.Site, e.SiteName, e.Path, e.Message, e.FirstSeen = p.Severity, p.Category, p.Check, p.Site, p.SiteName, p.Path, p.Message, &first
 	return e
