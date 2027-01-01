@@ -183,6 +183,8 @@ type Change struct {
 	Message  string
 	// Key tells the change from the others of the site (findings.Finding).
 	Key string
+	// Title is what to check, in a few words.
+	Title string
 }
 
 // Diff lists what changed from the approved snapshot, most severe first.
@@ -198,15 +200,15 @@ func Diff(approved, current Snapshot) []Change {
 		old, ok := approved.Admins[k]
 		switch {
 		case !ok && a.Blog == 0:
-			out = append(out, Change{findings.High, fmt.Sprintf("new network super admin %s", who(a)), "new admin " + k + " " + a.Login})
+			out = append(out, Change{findings.High, fmt.Sprintf("new network super admin %s", who(a)), "new admin " + k + " " + a.Login, "Check the new network super admin"})
 		case !ok:
-			out = append(out, Change{findings.High, fmt.Sprintf("new administrator %s%s (%s)", who(a), where(a), strings.Join(a.Via, ", ")), "new admin " + k + " " + a.Login})
+			out = append(out, Change{findings.High, fmt.Sprintf("new administrator %s%s (%s)", who(a), where(a), strings.Join(a.Via, ", ")), "new admin " + k + " " + a.Login, "Check the new administrator"})
 		default:
 			if old.Login != a.Login {
-				out = append(out, Change{findings.High, fmt.Sprintf("administrator %q renamed to %q%s", old.Login, a.Login, where(a)), "login " + k + " " + a.Login})
+				out = append(out, Change{findings.High, fmt.Sprintf("administrator %q renamed to %q%s", old.Login, a.Login, where(a)), "login " + k + " " + a.Login, "Check the new login of an administrator"})
 			}
 			if !strings.EqualFold(old.Email, a.Email) {
-				out = append(out, Change{findings.High, fmt.Sprintf("email of administrator %q changed from %s to %s%s", a.Login, old.Email, a.Email, where(a)), "email " + k + " " + strings.ToLower(a.Email)})
+				out = append(out, Change{findings.High, fmt.Sprintf("email of administrator %q changed from %s to %s%s", a.Login, old.Email, a.Email, where(a)), "email " + k + " " + strings.ToLower(a.Email), "Check the new email of an administrator"})
 			}
 		}
 	}
@@ -218,7 +220,7 @@ func Diff(approved, current Snapshot) []Change {
 		if a.Blog == 0 {
 			what = "network super admin removed"
 		}
-		out = append(out, Change{findings.Medium, fmt.Sprintf("%s: %s%s", what, who(a), where(a)), "admin removed " + k})
+		out = append(out, Change{findings.Medium, fmt.Sprintf("%s: %s%s", what, who(a), where(a)), "admin removed " + k, "Check the removal of an administrator"})
 	}
 	// New application passwords of administrators.
 	if approved.AppPasswordsKnown && current.AppPasswordsKnown {
@@ -240,7 +242,7 @@ func Diff(approved, current Snapshot) []Change {
 					when = ", created " + time.Unix(ap.Created, 0).Local().Format("2006-01-02 15:04")
 				}
 				out = append(out, Change{findings.High, fmt.Sprintf("new application password %q for administrator %s%s: it gives access without the password and survives a password change (delete it from the user's profile if nobody you know created it)",
-					ap.Name, who(users[id]), when), "application password " + id + " " + ap.UUID})
+					ap.Name, who(users[id]), when), "application password " + id + " " + ap.UUID, "Check the new application password"})
 			}
 		}
 	}
@@ -252,11 +254,11 @@ func Diff(approved, current Snapshot) []Change {
 		blog, _ := strconv.ParseInt(blogID, 10, 64)
 		old, ok := approved.Roles[k]
 		if !ok {
-			out = append(out, Change{findings.High, fmt.Sprintf("role %q has administrator-level permissions now: %s%s", role, strings.Join(caps, ", "), location(blog, names)), "role " + k + " " + strings.Join(caps, ",")})
+			out = append(out, Change{findings.High, fmt.Sprintf("role %q has administrator-level permissions now: %s%s", role, strings.Join(caps, ", "), location(blog, names)), "role " + k + " " + strings.Join(caps, ","), "Check a role with administrator permissions"})
 			continue
 		}
 		if added := missingFrom(caps, old); len(added) > 0 {
-			out = append(out, Change{findings.High, fmt.Sprintf("role %q gained administrator-level permissions: %s%s", role, strings.Join(added, ", "), location(blog, names)), "role " + k + " " + strings.Join(added, ",")})
+			out = append(out, Change{findings.High, fmt.Sprintf("role %q gained administrator-level permissions: %s%s", role, strings.Join(added, ", "), location(blog, names)), "role " + k + " " + strings.Join(added, ","), "Check a role with new permissions"})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {

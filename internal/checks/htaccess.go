@@ -231,12 +231,15 @@ func (r *htaccessReviewer) threats(data []byte) (message, key string, sev findin
 	if more := len(msgs) - maxHtaccessThreats; more > 0 {
 		msgs = append(msgs[:maxHtaccessThreats], fmt.Sprintf("%d more dangerous directives", more))
 	}
-	message = truncate(strings.Join(msgs, "; "), maxHtaccessMessage) + ". nginx ignores .htaccess files, but this one is "
+	message = truncate(strings.Join(msgs, "; "), maxHtaccessMessage) + htaccessNote + "but this one is "
 	if sev == findings.High {
 		return message + "a sign of compromise all the same", key, sev, enablesPHP
 	}
 	return message + "worth checking all the same", key, sev, enablesPHP
 }
+
+// htaccessNote ends the description of the threats in a message.
+const htaccessNote = ". nginx ignores .htaccess files, "
 
 // htaccessHit is a file with something to report.
 type htaccessHit struct {
@@ -255,10 +258,17 @@ func reportHtaccess(hits []htaccessHit, base findings.Finding, one, many string)
 	for _, h := range hits {
 		f := base
 		f.Path, f.Severity, f.Message = h.path, h.verdict.severity, h.message
-		f.Key = "htaccess " + h.verdict.key
+		k := htaccessKind.plus(h.verdict.key)
 		if h.verdict.enablesPHP {
-			f.Key += " enables php"
+			k = k.plus("enables php")
 		}
+		what, _, _ := strings.Cut(h.message, htaccessNote)
+		first, _, more := strings.Cut(what, "; ")
+		reason := truncate(first, 200) + "."
+		if more {
+			reason += " It is not the only one."
+		}
+		f = k.because(reason).of(f)
 		if !h.verdict.allowList {
 			out = append(out, f)
 			continue
@@ -278,7 +288,7 @@ func reportHtaccess(hits []htaccessHit, base findings.Finding, one, many string)
 		return out
 	}
 	lists[0].Message = one + extra
-	lists[0].Key = "htaccess allow-list"
+	lists[0] = htaccessList.of(lists[0])
 	if len(lists) > 1 {
 		lists[0].Message = fmt.Sprintf(many, len(lists)) + extra
 	}

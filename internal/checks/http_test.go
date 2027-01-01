@@ -85,7 +85,7 @@ func TestHTTPReview(t *testing.T) {
 	check.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 	f := func(sev findings.Severity, check, path string) findings.Finding {
-		return findings.Finding{Severity: sev, Check: check, Site: root, Path: path, Key: "k", Message: "m"}
+		return findings.Finding{Severity: sev, Check: check, Site: root, Path: path, Key: "k", Message: "m", Details: findings.Details{Title: "t", Reason: "r", Fix: "f"}}
 	}
 	earlier := []findings.Finding{
 		f(findings.High, "sensitive-files", p("dump.sql")),
@@ -155,7 +155,7 @@ func TestHTTPReviewSafeDefaults(t *testing.T) {
 	write(t, filepath.Join(content, "themes", "theme", "style.css"), "/* Theme Name: Theme */")
 	write(t, filepath.Join(root, "dump.sql"), "-- MySQL dump")
 	site := discovery.Site{WebRoot: root, ContentDir: content}
-	earlier := []findings.Finding{{Severity: findings.High, Check: "sensitive-files", Site: root, Path: filepath.Join(root, "dump.sql"), Key: "k", Message: "m"}}
+	earlier := []findings.Finding{{Severity: findings.High, Check: "sensitive-files", Site: root, Path: filepath.Join(root, "dump.sql"), Key: "k", Message: "m", Details: findings.Details{Title: "t", Reason: "r", Fix: "f"}}}
 
 	// The address serves another installation: nothing is lowered.
 	other := t.TempDir()

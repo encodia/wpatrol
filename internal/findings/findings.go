@@ -76,6 +76,33 @@ type Finding struct {
 	// problem stays the same, so no counts, sizes or versions, and it must
 	// change when there is something new to look at.
 	Key string `json:"-"`
+	Details
+}
+
+// Details says in separate fields what a message says in one line. Texts
+// can contain names chosen by others (plugins, files): outputs escape them,
+// as they do with messages.
+type Details struct {
+	// Title is what to do or what is wrong, in a few words, with no path
+	// and no address.
+	Title string `json:"title,omitempty"`
+	// Reason is why it matters, Fix what to do.
+	Reason string `json:"reason,omitempty"`
+	Fix    string `json:"fix,omitempty"`
+	// Command fixes the problem as it is, when there is such a command.
+	Command string `json:"command,omitempty"`
+	// URL is the advisory of a vulnerability.
+	URL string `json:"url,omitempty"`
+	// Component is the software concerned: "plugin/<slug>", "theme/<slug>"
+	// or "core/wordpress".
+	Component string `json:"component,omitempty"`
+	// Installed is its version, FixedIn the one that fixes every known
+	// vulnerability ("" = none, or unknown).
+	Installed string `json:"installed,omitempty"`
+	FixedIn   string `json:"fixed_in,omitempty"`
+	// CVE and CVSS are those of the most severe vulnerability.
+	CVE  string  `json:"cve,omitempty"`
+	CVSS float64 `json:"cvss,omitempty"`
 }
 
 // CheckError records a check that could not run on a site. It is not a

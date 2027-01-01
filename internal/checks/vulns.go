@@ -78,6 +78,7 @@ func (c *Vulnerabilities) Run(ctx context.Context, site discovery.Site) ([]findi
 		f.Check, f.Site = c.ID(), site.WebRoot
 		if on, known := active.state(sw); known && !on {
 			f.Message += " The " + sw.Kind + " is not active, but its files can still be reachable: update or delete it."
+			f.Fix += " It is not active: if nobody needs it, delete it."
 			if f.Severity > findings.Low {
 				f.Severity--
 			}
@@ -141,12 +142,27 @@ func describeVulns(sw vulns.Software, list []vulns.Vuln) (findings.Finding, stri
 		b.WriteString(" (" + strings.Join(ids, ", ") + ")")
 	}
 	b.WriteString(". ")
-	if fix, ok := fixVersion(sw.Version, list); ok {
+	name := sw.Name
+	if name == "" {
+		name = sw.Slug
+	}
+	k := kind{key: sw.Kind + " " + sw.Slug, title: "Update %s to %s", reason: "It has a known vulnerability: " + worst.Title + "."}
+	if len(list) > 1 {
+		k.reason = fmt.Sprintf("It has %d known vulnerabilities, the most severe: %s.", len(list), worst.Title)
+	}
+	fix, ok := fixVersion(sw.Version, list)
+	if ok {
 		fmt.Fprintf(&b, "Update to %s or later.", fix)
+		k = k.about(name, fix).fixedBy("Update it to " + fix + " or later.")
 	} else {
+		k.title = "Remove or replace %s: no fixed version"
+		k = k.about(name).fixedBy("Remove or replace it: at least one vulnerability has no fixed version.")
 		b.WriteString("No fixed version for at least one of them: remove or replace it.")
 	}
-	return findings.Finding{Severity: severityOf(worst), Key: sw.Kind + " " + sw.Slug, Path: sw.Path, Message: b.String()}, worst.URL()
+	f := k.of(findings.Finding{Severity: severityOf(worst), Path: sw.Path, Message: b.String()})
+	f.URL, f.CVE, f.CVSS = worst.URL(), worst.CVE, worst.Score
+	f.Component, f.Installed, f.FixedIn = sw.Kind+"/"+sw.Slug, sw.Version, fix
+	return f, worst.URL()
 }
 
 // fixVersion is the lowest version that fixes every vulnerability: for each

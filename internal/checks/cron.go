@@ -116,8 +116,8 @@ func reviewCron(ctx context.Context, site discovery.Site, sdb *siteDB, approved 
 	if err != nil {
 		return nil, nil, err
 	}
-	add := func(sev findings.Severity, key, msg string) findings.Finding {
-		return findings.Finding{Severity: sev, Check: "database", Site: site.WebRoot, Key: key, Message: msg}
+	add := func(sev findings.Severity, k kind, msg string) findings.Finding {
+		return k.of(findings.Finding{Severity: sev, Check: "database", Site: site.WebRoot, Message: msg})
 	}
 	known := map[string]bool{}
 	for _, k := range approved {
@@ -132,7 +132,7 @@ func reviewCron(ctx context.Context, site discovery.Site, sdb *siteDB, approved 
 			where = fmt.Sprintf(" of site %d (%s)", ev.Blog.ID, ev.Blog.Name)
 		}
 		if inj, ok := dbscan.Scan(ev.Raw, matchSignature); ok {
-			out = append(out, add(inj.Severity, fmt.Sprintf("cron code %d %s %s", ev.Blog.ID, inj.What, inj.Excerpt), fmt.Sprintf("%s in the scheduled events (cron)%s: %s", inj.What, where, inj.Excerpt)))
+			out = append(out, add(inj.Severity, cronCode.plus(fmt.Sprintf("%d %s %s", ev.Blog.ID, inj.What, inj.Excerpt)).because(sentence(inj.What)+" in the scheduled events."), fmt.Sprintf("%s in the scheduled events (cron)%s: %s", inj.What, where, inj.Excerpt)))
 		}
 		for _, h := range ev.Hooks {
 			current = append(current, cronKey(ev.Blog.ID, h))
@@ -166,10 +166,10 @@ func reviewCron(ctx context.Context, site discovery.Site, sdb *siteDB, approved 
 		}
 		switch {
 		case len(untrusted) > 0:
-			out = append(out, add(findings.High, "cron outside "+h+" "+strings.Join(untrusted, ","), fmt.Sprintf("scheduled event %q is handled by code outside plugins and themes (%s): a way to reinstall malware after a cleanup",
+			out = append(out, add(findings.High, cronOutside.plus(h+" "+strings.Join(untrusted, ",")).about(h), fmt.Sprintf("scheduled event %q is handled by code outside plugins and themes (%s): a way to reinstall malware after a cleanup",
 				h, strings.Join(untrusted, ", "))))
 		case len(trusted) > 0 && isNew:
-			out = append(out, add(findings.Medium, "cron new "+h, fmt.Sprintf("new scheduled event %q handled by %s: check that you know this code%s%s)",
+			out = append(out, add(findings.Medium, cronNew.plus(h).about(h).fixedBy(approveFix(site.Name, treatAsAttack)), fmt.Sprintf("new scheduled event %q handled by %s: check that you know this code%s%s)",
 				h, strings.Join(trusted, ", "), approveHintPrefix, site.Name)))
 		}
 	}
