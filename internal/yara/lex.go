@@ -48,16 +48,14 @@ func (t token) String() string {
 	switch t.kind {
 	case tEOF:
 		return "end of file"
-	case tText:
-		return strconv.Quote(t.text)
 	case tRegex:
-		return "/" + t.text + "/"
+		return "/" + clean(t.text, 60) + "/"
 	case tHex:
 		return "hex string"
 	case tNumber:
 		return strconv.FormatInt(t.num, 10)
 	}
-	return strconv.Quote(t.text)
+	return strconv.Quote(clean(t.text, 60))
 }
 
 func (t token) is(kind tokenKind, text string) bool { return t.kind == kind && t.text == text }

@@ -734,8 +734,8 @@ notify:
 # obfuscation) flag many legitimate plugins: disable them by name.
 # Rules that use what wpatrol does not support (modules such as pe, for
 # loops, the xor and base64 modifiers) are skipped: wpatrol config check
-# lists them. Run as root, wpatrol only accepts rules that root owns and
-# that nobody else can write to.
+# lists them. Run as root, wpatrol only accepts rules in files and
+# directories that root owns and that nobody else can write to.
 # malware_rules:
 #   paths: [/etc/wpatrol/rules]
 #   disable: [SUSP_*, ObfuscatedPhp]

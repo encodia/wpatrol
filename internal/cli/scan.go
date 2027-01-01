@@ -225,7 +225,7 @@ func printNotes(cmd *cobra.Command, errOut style, env *checks.Env, skips *checks
 		}
 		if n := len(rs.Skipped); n > 0 {
 			fmt.Fprintf(cmd.ErrOrStderr(), "%s%s\n", errOut.emoji("ℹ️"), errOut.dim(fmt.Sprintf(
-				"note: %d of the malware rules use YARA features wpatrol does not support and were skipped: `wpatrol config check` lists them", n)))
+				"note: %d of the malware rules were skipped (errors, or YARA features wpatrol does not support): `wpatrol config check` lists them", n)))
 		}
 	}
 	if env.WordfenceKey != "" && !env.FeedInBackground {

@@ -1,6 +1,9 @@
 package yara
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 // Rule files come from the configuration, but the files they are matched
 // on are written by attackers: neither may crash or hang a scan.
@@ -23,7 +26,7 @@ func FuzzParse(f *testing.F) {
 			data := []byte("<?php eval(base64_decode('x')); AB\x00C")
 			for _, file := range []File{{Data: data, Size: int64(len(data))}, {Data: data, Size: 5000, Head: 10, Tail: 11}} {
 				// Match turns panics into errors.
-				if _, err := rs.Match(file); err != nil {
+				if _, err := rs.Match(context.Background(), file); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -51,7 +54,7 @@ func FuzzMatch(f *testing.F) {
 		f.Add([]byte(s))
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
-		if _, err := rs.Match(File{Data: data, Size: int64(len(data))}); err != nil {
+		if _, err := rs.Match(context.Background(), File{Data: data, Size: int64(len(data))}); err != nil {
 			t.Fatal(err)
 		}
 	})

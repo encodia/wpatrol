@@ -2,23 +2,25 @@ package yara
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
+	"io"
+	"math/bits"
 	"regexp"
 	"regexp/syntax"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
 const (
-	// maxMatches bounds the matches recorded for a string in a file (YARA
-	// stops at a million); counts above it are reported as maxMatches.
-	maxMatches = 10000
-	// hexBudget bounds the steps spent matching a hex string on a file, so
-	// that jumps and alternatives cannot make a scan crawl.
-	hexBudget = 1 << 20
+	// heavyRegex is the product of file and expression size above which an
+	// expression is run so that it can be interrupted, which is slower.
+	heavyRegex = 50 << 20
+	// maxLiteral bounds the literals taken from regular expressions.
+	maxLiteral = 256
 )
 
 type patternKind int
@@ -55,6 +57,9 @@ type pattern struct {
 	first *[256]bool
 	// regexes of a regular expression: ascii and/or wide.
 	regexes []regexVariant
+	// branches is the number of variable jumps and alternatives of a hex
+	// string; hexSize and regexSize count against the limits.
+	branches, hexSize, regexSize int
 }
 
 type match struct{ off, length int }
@@ -77,6 +82,11 @@ func answerOf(b bool) answer {
 // scan is the state of matching one file.
 type scan struct {
 	File
+	clock
+	// text is the file as regular expressions read it.
+	text *text
+	// found counts the matches recorded.
+	found   int
 	lower   []byte
 	matches map[*pattern][]match
 	// conds and exist are what is known of the condition of every rule and
@@ -114,6 +124,9 @@ func (s *scan) find(p *pattern) []match {
 		return m
 	}
 	m := s.search(p, maxMatches)
+	if s.found += len(m); s.found > maxFileMatches {
+		panic(stop{ErrLimit})
+	}
 	s.matches[p] = m
 	return m
 }
@@ -135,11 +148,12 @@ func (s *scan) search(p *pattern, limit int) []match {
 	if p.filtered && s.cand != nil && !s.cand.may[p.idx] {
 		return nil
 	}
+	s.check()
 	switch p.kind {
 	case pText:
 		return p.findText(s, limit)
 	case pHex:
-		return p.findHex(s.Data, limit)
+		return p.findHex(s, limit)
 	case pRegex:
 		return p.findRegex(s, limit)
 	}
@@ -162,6 +176,7 @@ func (p *pattern) findText(s *scan, limit int) []match {
 		if p.filtered && s.cand != nil && !s.cand.overflow[k] {
 			// Only where the filter found the atom of this form.
 			for _, x := range s.cand.starts[k] {
+				s.tick()
 				if len(out) >= limit {
 					break
 				}
@@ -176,15 +191,23 @@ func (p *pattern) findText(s *scan, limit int) []match {
 			if j < 0 {
 				break
 			}
+			s.tick()
 			add(i + j)
 			i += j + 1
 		}
 	}
 	if len(p.variants) > 1 {
-		sort.Slice(out, func(a, b int) bool { return out[a].off < out[b].off })
+		out = inOrder(out)
 		out = out[:min(len(out), limit)]
 	}
 	return out
+}
+
+// inOrder sorts the matches of the ascii and wide forms of a string. Where
+// both begin it is one match, the longest, as in YARA.
+func inOrder(ms []match) []match {
+	slices.SortFunc(ms, func(a, b match) int { return cmp.Or(cmp.Compare(a.off, b.off), cmp.Compare(b.length, a.length)) })
+	return slices.CompactFunc(ms, func(a, b match) bool { return a.off == b.off })
 }
 
 func isAlnum(c byte) bool {
@@ -208,35 +231,141 @@ func isFullword(data []byte, start, end int, wide bool) bool {
 type regexVariant struct {
 	re   *regexp.Regexp
 	wide bool
+	size int
+	// next finds the matches after the first when they depend on the
+	// character before them (^ and \b): it matches that character too, and
+	// its group is the match. Nil when a match depends only on itself.
+	next *regexp.Regexp
 	// lits are lower-cased pieces of literal text, one of which every
 	// match of re contains: when none is in the file, re is not run.
 	lits [][]byte
 }
 
+// text is a file as regular expressions read it. In YARA they match bytes,
+// in Go characters: every byte becomes the character with its number.
+type text struct {
+	b []byte
+	// marks count the characters that begin before b[0], b[markEvery]...; nil when
+	// the offsets are the same, as they are without bytes above 0x7f.
+	marks []int32
+}
+
+const markEvery = 1024
+
+func newText(data []byte) *text {
+	i := 0
+	for i < len(data) && data[i] < utf8.RuneSelf {
+		i++
+	}
+	if i == len(data) {
+		return &text{b: data}
+	}
+	t := &text{b: make([]byte, 0, len(data)+len(data)/4)}
+	for off, c := range data {
+		if len(t.b) >= markEvery*len(t.marks) {
+			t.marks = append(t.marks, int32(off))
+		}
+		t.b = utf8.AppendRune(t.b, rune(c))
+	}
+	return t
+}
+
+// offset returns the offset in the file of the character at b[i].
+func (t *text) offset(i int) int {
+	if t.marks == nil {
+		return i
+	}
+	k := min(i/markEvery, len(t.marks)-1)
+	n := int(t.marks[k])
+	for _, c := range t.b[k*markEvery : i] {
+		if utf8.RuneStart(c) {
+			n++
+		}
+	}
+	return n
+}
+
+// textReader gives text to a regular expression, and ends when the time
+// does: the caller then stops.
+type textReader struct {
+	b     []byte
+	clock *clock
+	n     int
+}
+
+func (r *textReader) ReadRune() (rune, int, error) {
+	if r.n++; r.n%256 == 0 && (r.clock.ctx.Err() != nil || time.Now().After(r.clock.deadline)) {
+		return 0, 0, io.EOF
+	}
+	if len(r.b) == 0 {
+		return 0, 0, io.EOF
+	}
+	c, size := utf8.DecodeRune(r.b)
+	r.b = r.b[size:]
+	return c, size, nil
+}
+
+// find returns the first match in t.b[pos:].
+func (v *regexVariant) find(s *scan, t *text, pos int) (start, end int, ok bool) {
+	s.check()
+	re, group := v.re, 0
+	if pos > 0 && v.next != nil {
+		_, size := utf8.DecodeLastRune(t.b[:pos])
+		pos -= size
+		re, group = v.next, 1
+	}
+	rest := t.b[pos:]
+	heavy := v.size > heavyRegex/(len(rest)+1)
+	var loc []int
+	// Groups are slower to follow: only next needs its own.
+	switch {
+	case heavy && group > 0:
+		loc = re.FindReaderSubmatchIndex(&textReader{b: rest, clock: &s.clock})
+	case heavy:
+		loc = re.FindReaderIndex(&textReader{b: rest, clock: &s.clock})
+	case group > 0:
+		loc = re.FindSubmatchIndex(rest)
+	default:
+		loc = re.FindIndex(rest)
+	}
+	if heavy {
+		s.check()
+	}
+	if loc == nil {
+		return 0, 0, false
+	}
+	return pos + loc[2*group], pos + loc[2*group+1], true
+}
+
 func (p *pattern) findRegex(s *scan, limit int) []match {
 	var out []match
-	for _, v := range p.regexes {
+	for i := range p.regexes {
+		v := &p.regexes[i]
 		if v.lits != nil && !containsAny(s.lowered(), v.lits) {
 			continue
 		}
-		if len(out) >= limit {
-			break
+		if s.text == nil {
+			s.text = newText(s.Data)
 		}
-		n := limit
-		if p.fullword {
-			n = maxMatches // matches that are not full words are dropped
-		}
-		for _, loc := range v.re.FindAllIndex(s.Data, n) {
-			if loc[1] == loc[0] {
+		for pos := 0; pos < len(s.text.b) && len(out) < limit; {
+			start, end, ok := v.find(s, s.text, pos)
+			if !ok || start >= len(s.text.b) {
+				break
+			}
+			if end == start {
+				_, size := utf8.DecodeRune(s.text.b[start:])
+				pos = start + size
 				continue
 			}
-			if !p.fullword || isFullword(s.Data, loc[0], loc[1], v.wide) {
-				out = append(out, match{loc[0], loc[1] - loc[0]})
+			pos = end
+			off, stop := s.text.offset(start), s.text.offset(end)
+			if !p.fullword || isFullword(s.Data, off, stop, v.wide) {
+				out = append(out, match{off, stop - off})
 			}
 		}
 	}
 	if len(p.regexes) > 1 {
-		sort.Slice(out, func(a, b int) bool { return out[a].off < out[b].off })
+		out = inOrder(out)
 	}
 	return out
 }
@@ -266,19 +395,11 @@ func newTextPattern(id, text string, mods map[string]bool) (*pattern, error) {
 	return p, nil
 }
 
-var (
-	// \x80-\xff mean bytes in YARA and code points in Go, which reads the
-	// file as UTF-8: such expressions would silently match something else.
-	reHighByte = regexp.MustCompile(`\\x[89a-fA-F][0-9a-fA-F]`)
-	// {,n} (YARA) is {0,n} for RE2.
-	reOpenRepeat = regexp.MustCompile(`\{,(\d+)\}`)
-)
+// {,n} (YARA) is {0,n} for RE2.
+var reOpenRepeat = regexp.MustCompile(`\{,(\d+)\}`)
 
 func newRegexPattern(id, src, flags string, mods map[string]bool) (*pattern, error) {
-	if reHighByte.MatchString(src) || !utf8.ValidString(src) {
-		return nil, unsupported("%s: regular expression with bytes above 0x7f", id)
-	}
-	src = reOpenRepeat.ReplaceAllString(src, "{0,$1}")
+	src = reOpenRepeat.ReplaceAllString(string(newText([]byte(src)).b), "{0,$1}")
 	prefix := ""
 	if strings.Contains(flags, "i") || mods["nocase"] {
 		prefix += "i"
@@ -289,20 +410,30 @@ func newRegexPattern(id, src, flags string, mods map[string]bool) (*pattern, err
 	if prefix != "" {
 		src = "(?" + prefix + ")" + src
 	}
-	if _, err := regexp.Compile(src); err != nil {
-		return nil, unsupported("%s: regular expression not supported by RE2: %v", id, err)
+	notRE2 := func(err error) error {
+		return unsupported("%s: regular expression not supported by RE2: %v", id, err)
 	}
 	tree, err := syntax.Parse(src, syntax.Perl)
 	if err != nil {
-		return nil, unsupported("%s: regular expression not supported by RE2: %v", id, err)
+		return nil, notRE2(err)
 	}
 	p := &pattern{id: id, kind: pRegex, fullword: mods["fullword"], private: mods["private"]}
 	add := func(tree *syntax.Regexp, wide bool) error {
-		re, err := regexp.Compile(tree.String())
-		if err != nil {
-			return unsupported("%s: regular expression not supported by RE2: %v", id, err)
+		// Before compiling, which takes the memory.
+		v := regexVariant{wide: wide, size: regexSize(tree)}
+		if v.size > maxRegexSize {
+			return unsupported("%s: regular expression too large", id)
 		}
-		v := regexVariant{re: re, wide: wide}
+		p.regexSize += v.size
+		if v.re, err = regexp.Compile(tree.String()); err != nil {
+			return notRE2(err)
+		}
+		if looksBehind(tree) {
+			p.regexSize += v.size
+			if v.next, err = regexp.Compile(`\A(?s:.)(?s:.*?)(` + tree.String() + `)`); err != nil {
+				return notRE2(err)
+			}
+		}
 		v.lits = required(tree.Simplify())
 		p.regexes = append(p.regexes, v)
 		return nil
@@ -324,6 +455,34 @@ func newRegexPattern(id, src, flags string, mods map[string]bool) (*pattern, err
 	return p, nil
 }
 
+// regexSize is about the number of instructions re compiles to, in which
+// x{n} is n times x.
+func regexSize(re *syntax.Regexp) int {
+	n := 1
+	switch re.Op {
+	case syntax.OpLiteral:
+		n = len(re.Rune)
+	case syntax.OpRepeat, syntax.OpConcat:
+		n = 0
+	}
+	for _, sub := range re.Sub {
+		n = min(n+regexSize(sub), maxRegexSize+1)
+	}
+	if re.Op == syntax.OpRepeat {
+		n = min(n*max(re.Min, re.Max, 1), maxRegexSize+1)
+	}
+	return n
+}
+
+// looksBehind reports whether a match of re depends on what precedes it.
+func looksBehind(re *syntax.Regexp) bool {
+	switch re.Op {
+	case syntax.OpBeginText, syntax.OpBeginLine, syntax.OpWordBoundary, syntax.OpNoWordBoundary:
+		return true
+	}
+	return slices.ContainsFunc(re.Sub, looksBehind)
+}
+
 // widen turns a regular expression into its wide form (UTF-16LE text, as
 // YARA's wide modifier): every character is followed by a zero byte.
 func widen(re *syntax.Regexp) (*syntax.Regexp, error) {
@@ -332,9 +491,6 @@ func widen(re *syntax.Regexp) (*syntax.Regexp, error) {
 	case syntax.OpLiteral:
 		out := &syntax.Regexp{Op: syntax.OpLiteral, Flags: re.Flags}
 		for _, r := range re.Rune {
-			if r >= utf8.RuneSelf {
-				return nil, fmt.Errorf("characters above 0x7f")
-			}
 			out.Rune = append(out.Rune, r, 0)
 		}
 		return out, nil
@@ -387,12 +543,14 @@ func required(re *syntax.Regexp) [][]byte {
 func exact(re *syntax.Regexp) ([][]byte, bool) {
 	switch re.Op {
 	case syntax.OpLiteral:
-		for _, r := range re.Rune {
-			if r >= utf8.RuneSelf && re.Flags&syntax.FoldCase != 0 {
+		lit := make([]byte, len(re.Rune))
+		for i, r := range re.Rune {
+			if r > 0xff || r >= utf8.RuneSelf && re.Flags&syntax.FoldCase != 0 {
 				return nil, false
 			}
+			lit[i] = byte(r)
 		}
-		return [][]byte{asciiLower([]byte(string(re.Rune)))}, true
+		return [][]byte{asciiLower(lit)}, true
 	case syntax.OpEmptyMatch:
 		return [][]byte{{}}, true
 	case syntax.OpCharClass:
@@ -442,7 +600,8 @@ func exact(re *syntax.Regexp) ([][]byte, bool) {
 	return nil, false
 }
 
-// cross returns every a+b, or nil when there are more than maxLits.
+// cross returns every a+b, or nil when there are more than maxLits or they
+// are longer than maxLiteral.
 func cross(a, b [][]byte) [][]byte {
 	if len(a)*len(b) > maxLits {
 		return nil
@@ -450,6 +609,9 @@ func cross(a, b [][]byte) [][]byte {
 	var out [][]byte
 	for _, x := range a {
 		for _, y := range b {
+			if len(x)+len(y) > maxLiteral {
+				return nil
+			}
 			out = append(out, append(append([]byte{}, x...), y...))
 		}
 	}
@@ -537,7 +699,9 @@ type htok struct {
 	not       bool // hMasked
 	// wild marks the jumps that stand for ?? bytes, which unlike real jumps
 	// may begin and end a string.
-	wild     bool
+	wild bool
+	// branch numbers the variable jumps and the alternatives of a string.
+	branch   int
 	min, max int // hJump; max < 0: unbounded
 	lit      []byte
 	alts     [][]htok
@@ -549,10 +713,6 @@ const (
 	hJump
 	hAlt
 )
-
-// maxHexTokens bounds the elements of a hex string, which bound the depth
-// of the recursion that matches it. A run of plain bytes counts as one.
-const maxHexTokens = 10000
 
 func newHexPattern(id, src string, mods map[string]bool) (*pattern, error) {
 	for m := range mods {
@@ -578,7 +738,10 @@ func newHexPattern(id, src string, mods map[string]bool) (*pattern, error) {
 	if isJump(toks[0]) || isJump(toks[len(toks)-1]) {
 		return nil, fmt.Errorf("%s: hex string cannot start or end with a jump", id)
 	}
-	p := &pattern{id: id, kind: pHex, hex: toks, private: mods["private"]}
+	p := &pattern{id: id, kind: pHex, hex: toks, private: mods["private"], hexSize: hp.n}
+	if p.branches = numberBranches(toks, 0); p.branches > maxHexBranches {
+		return nil, unsupported("%s: hex string with more than %d variable jumps and alternatives", id, maxHexBranches)
+	}
 	at := 0
 	for _, t := range toks {
 		if t.kind == hAlt || t.kind == hJump && (t.min != t.max || t.min > maxRuleFile) {
@@ -600,6 +763,22 @@ func newHexPattern(id, src string, mods map[string]bool) (*pattern, error) {
 		p.first = set
 	}
 	return p, nil
+}
+
+// numberBranches numbers the variable jumps and alternatives of toks from n
+// and returns the next number.
+func numberBranches(toks []htok, n int) int {
+	for i := range toks {
+		t := &toks[i]
+		if t.kind == hAlt || t.kind == hJump && t.min != t.max {
+			t.branch = n
+			n++
+		}
+		for _, alt := range t.alts {
+			n = numberBranches(alt, n)
+		}
+	}
+	return n
 }
 
 // firstBytes adds to set the bytes toks can start with, and reports whether
@@ -791,19 +970,22 @@ func parseJump(s string) (htok, error) {
 	return t, nil
 }
 
-func (p *pattern) findHex(data []byte, limit int) []match {
-	// Every start costs at least a step: the budget is for the others.
-	budget := hexBudget + 2*len(data)
+func (p *pattern) findHex(s *scan, limit int) []match {
+	h := &hexSearch{clock: &s.clock, data: s.Data, failed: make([][]uint64, p.branches), from: make([]int, p.branches)}
+	for i := range h.from {
+		h.from[i] = len(s.Data) + 1
+	}
 	var out []match
 	done := func(pos int) (int, bool) { return pos, true }
 	try := func(start int) {
-		if end, ok := hexSeq(p.hex, data, start, &budget, done); ok {
+		h.clock.tick()
+		if end, ok := h.seq(p.hex, start, done); ok {
 			out = append(out, match{start, end - start})
 		}
 	}
 	if len(p.anchor) > 0 {
-		for i := p.anchorAt; i < len(data) && len(out) < limit && budget > 0; {
-			j := bytes.Index(data[i:], p.anchor)
+		for i := p.anchorAt; i < len(s.Data) && len(out) < limit; {
+			j := bytes.Index(s.Data[i:], p.anchor)
 			if j < 0 {
 				break
 			}
@@ -812,36 +994,70 @@ func (p *pattern) findHex(data []byte, limit int) []match {
 		}
 		return out
 	}
-	for start := 0; start < len(data) && len(out) < limit && budget > 0; start++ {
-		if p.first == nil || p.first[data[start]] {
+	for start := 0; start < len(s.Data) && len(out) < limit; start++ {
+		if p.first == nil || p.first[s.Data[start]] {
 			try(start)
 		}
 	}
 	return out
 }
 
-// hexSeq matches toks at pos, then calls k with the position after them:
-// alternatives and jumps backtrack into what follows them.
-func hexSeq(toks []htok, data []byte, pos int, budget *int, k func(int) (int, bool)) (int, bool) {
-	for i := range toks {
-		if *budget--; *budget <= 0 {
-			return 0, false
+// hexSearch looks for a hex string in a file. Whether what follows a branch
+// (a variable jump or an alternative) matches at a position does not depend
+// on how the search got there, so the positions where it does not are
+// remembered: without that, text that almost matches could take the time of
+// every combination.
+type hexSearch struct {
+	clock *clock
+	data  []byte
+	// failed has a set of positions for each branch.
+	failed [][]uint64
+	// from is, for each branch, a position from which all have failed.
+	from []int
+}
+
+// next returns the first position in [pos, hi] not known to fail, or hi+1.
+func (h *hexSearch) next(branch, pos, hi int) int {
+	set := h.failed[branch]
+	if set == nil {
+		return pos
+	}
+	for pos <= hi {
+		if w := ^set[pos/64] >> (pos % 64); w != 0 {
+			return min(pos+bits.TrailingZeros64(w), hi+1)
 		}
+		pos = (pos/64 + 1) * 64
+		h.clock.tick()
+	}
+	return hi + 1
+}
+
+func (h *hexSearch) fail(branch, pos int) {
+	if h.failed[branch] == nil {
+		h.failed[branch] = make([]uint64, len(h.data)/64+1)
+	}
+	h.failed[branch][pos/64] |= 1 << (pos % 64)
+}
+
+// seq matches toks at pos, then calls k with the position after them:
+// alternatives and jumps backtrack into what follows them.
+func (h *hexSearch) seq(toks []htok, pos int, k func(int) (int, bool)) (int, bool) {
+	for i := range toks {
 		switch t := &toks[i]; t.kind {
 		case hBytes:
-			if !bytes.HasPrefix(data[pos:], t.lit) {
+			if !bytes.HasPrefix(h.data[pos:], t.lit) {
 				return 0, false
 			}
 			pos += len(t.lit)
 		case hMasked:
-			if pos >= len(data) || (data[pos]&t.mask == t.val) == t.not {
+			if pos >= len(h.data) || (h.data[pos]&t.mask == t.val) == t.not {
 				return 0, false
 			}
 			pos++
 		case hJump:
 			// Compared with what is left and never added to pos first: a
 			// jump can be as large as an int.
-			left := len(data) - pos
+			left := len(h.data) - pos
 			if t.min > left {
 				return 0, false
 			}
@@ -849,29 +1065,46 @@ func hexSeq(toks []htok, data []byte, pos int, budget *int, k func(int) (int, bo
 				pos += t.min
 				continue
 			}
-			hi := left
-			if t.max >= 0 {
-				hi = min(t.max, left)
+			lo, hi := pos+t.min, len(h.data)
+			if t.max >= 0 && t.max < left {
+				hi = pos + t.max
 			}
-			for n := t.min; n <= hi && *budget > 0; n++ {
-				if end, ok := hexSeq(toks[i+1:], data, pos+n, budget, k); ok {
+			toEnd := hi == len(h.data)
+			hi = min(hi, h.from[t.branch]-1)
+			for n := h.next(t.branch, lo, hi); n <= hi; n = h.next(t.branch, n+1, hi) {
+				h.clock.tick()
+				if end, ok := h.seq(toks[i+1:], n, k); ok {
 					return end, true
 				}
+				h.fail(t.branch, n)
+			}
+			if toEnd {
+				h.from[t.branch] = min(h.from[t.branch], lo)
 			}
 			return 0, false
 		case hAlt:
-			return hexAlt(t.alts, toks[i+1:], data, pos, budget, k)
+			return h.alt(t, toks[i+1:], pos, k)
 		}
 	}
 	return k(pos)
 }
 
-// hexAlt matches one of alts at pos, and then rest. It is apart from hexSeq
-// so that only alternatives pay for the closure.
-func hexAlt(alts [][]htok, rest []htok, data []byte, pos int, budget *int, k func(int) (int, bool)) (int, bool) {
-	next := func(p int) (int, bool) { return hexSeq(rest, data, p, budget, k) }
-	for _, alt := range alts {
-		if end, ok := hexSeq(alt, data, pos, budget, next); ok {
+// alt matches one of the alternatives of t at pos, and then rest. It is
+// apart from seq so that only alternatives pay for the closure.
+func (h *hexSearch) alt(t *htok, rest []htok, pos int, k func(int) (int, bool)) (int, bool) {
+	next := func(p int) (int, bool) {
+		h.clock.tick()
+		if h.next(t.branch, p, p) > p {
+			return 0, false
+		}
+		end, ok := h.seq(rest, p, k)
+		if !ok {
+			h.fail(t.branch, p)
+		}
+		return end, ok
+	}
+	for _, alt := range t.alts {
+		if end, ok := h.seq(alt, pos, next); ok {
 			return end, true
 		}
 	}

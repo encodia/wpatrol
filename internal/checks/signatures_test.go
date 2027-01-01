@@ -133,7 +133,7 @@ func TestCorpus(t *testing.T) {
 			t.Errorf("%s: %s", path, got)
 		}
 		if rules != nil {
-			if i, err := rules.Match(ruleFile(data, info.Size())); err != nil {
+			if i, err := rules.Match(t.Context(), ruleFile(data, info.Size())); err != nil {
 				t.Errorf("%s: %v", path, err)
 			} else if i >= 0 {
 				t.Errorf("%s: %s", path, ruleMessage(rules.Rule(i)))

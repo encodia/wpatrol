@@ -1,22 +1,24 @@
 package yara
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"sort"
+	"strings"
+	"time"
 )
 
-const (
-	// maxRuleFile bounds the size of a rule file (YARA Forge's core set is
-	// 8 MB), maxRuleBytes that of all of them.
-	maxRuleFile  = 64 << 20
-	maxRuleBytes = 256 << 20
-)
+// EngineVersion changes with the code of this package, since the same rules
+// may then give other results: a test fails when it does not.
+const EngineVersion = "1"
 
 // Rule is a loaded rule.
 type Rule struct {
@@ -60,8 +62,13 @@ type Rules struct {
 	Files int
 	// UnusedDisable lists the disable patterns that match no rule.
 	UnusedDisable []string
-	digest        string
-	filter        *atomFilter
+	// dropped are the files of which no rule is used, and why.
+	dropped []string
+	used    usage
+	// order is the order in which rules are tried.
+	order  []int
+	digest string
+	filter *atomFilter
 }
 
 // Len is the number of rules that can be reported (loaded, not private,
@@ -85,6 +92,16 @@ func (rs *Rules) Disabled() int {
 		}
 	}
 	return n
+}
+
+// Prioritise makes Match try first the rules with the highest rank; those
+// with the same rank keep the order of the files.
+func (rs *Rules) Prioritise(rank func(*Rule) int) {
+	ranks := make([]int, len(rs.rules))
+	for i, r := range rs.rules {
+		ranks[i] = rank(r)
+	}
+	sort.SliceStable(rs.order, func(a, b int) bool { return ranks[rs.order[a]] > ranks[rs.order[b]] })
 }
 
 // Digest identifies the rule files and the disable patterns: results
@@ -136,23 +153,34 @@ func (f *File) bytesAt(off, n int64) ([]byte, bool) {
 	return part[off : off+n], true
 }
 
-// Match returns the index of the first rule that matches a file, or -1. A
-// bug of this package that makes a rule panic is returned as an error: it
-// must cost the result of one file, not the scan.
-func (rs *Rules) Match(f File) (index int, err error) {
+// Match returns the index of the first rule that matches a file (see
+// Prioritise), or -1. An error means that it is not known: the file takes
+// too long (ErrLimit), ctx is done, or a bug of this package makes a rule
+// panic, which must cost the result of one file and not the scan.
+func (rs *Rules) Match(ctx context.Context, f File) (index int, err error) {
 	current := "the strings of the rules"
 	defer func() {
-		if p := recover(); p != nil {
+		switch p := recover().(type) {
+		case nil:
+		case stop:
+			index, err = -1, p.err
+			if errors.Is(err, ErrLimit) {
+				err = fmt.Errorf("%s: %w", current, err)
+			}
+		default:
 			index, err = -1, fmt.Errorf("internal error matching %s: %v", current, p)
 		}
 	}()
-	s := &scan{File: f, matches: map[*pattern][]match{}, conds: make([]answer, len(rs.rules)), exist: make([]answer, rs.filter.n)}
-	s.cand = rs.filter.find(s.lowered())
-	for i, r := range rs.rules {
+	s := &scan{File: f, clock: clock{ctx: ctx, deadline: time.Now().Add(maxTime)},
+		matches: map[*pattern][]match{}, conds: make([]answer, len(rs.rules)), exist: make([]answer, rs.filter.n)}
+	s.cand = rs.filter.find(s.lowered(), &s.clock)
+	for _, i := range rs.order {
+		r := rs.rules[i]
 		if r.private || r.disabled {
 			continue
 		}
 		current = "rule " + r.Name
+		s.tick()
 		if s.condition(r) && s.globals(r.ns) {
 			return i, nil
 		}
@@ -196,36 +224,39 @@ func Parse(name string, src []byte) (*Rules, error) {
 // any depth). Rules whose name matches one of the disable patterns
 // (path.Match syntax: "SUSP_*") are loaded but never reported.
 //
+// A file that cannot be read does not keep the others from being used: Load
+// then returns both the rules and an error that says what is missing. It is
+// also an error when there is nothing to look for.
+//
 // Rule sets are written by others, and wpatrol reads them as root. So
 // directories and include only lead to .yar and .yara files under paths,
 // and root does not accept files that other users can change.
 func Load(paths, disable []string) (*Rules, error) {
 	rs := &Rules{}
 	h := sha256.New()
-	src, err := newSource(paths)
-	if err != nil {
-		return nil, err
-	}
+	var problems []string
+	failed := func(err error) { problems = append(problems, cleanError(err).Error()) }
+	src := newSource(paths)
 	total := 0
 	// read is also used for included files, which count in the digest.
 	read := func(f string) ([]byte, error) {
-		src, err := src.read(f)
+		data, err := src.read(f)
 		if err != nil {
 			return nil, err
 		}
-		if total += len(src); total > maxRuleBytes {
+		if total += len(data); total > maxRuleBytes {
 			return nil, fmt.Errorf("more than %d MB of rules", maxRuleBytes>>20)
 		}
 		rs.Files++
-		sum := sha256.Sum256(src)
-		fmt.Fprintf(h, "%s\x00%x\n", f, sum)
-		return src, nil
+		fmt.Fprintf(h, "%s\x00%x\n", f, sha256.Sum256(data))
+		return data, nil
 	}
 	included := map[string]bool{}
 	for _, p := range paths {
 		files, err := ruleFiles(p)
 		if err != nil {
-			return nil, err
+			failed(err)
+			continue
 		}
 		for _, f := range files {
 			// A file read through include must not be loaded a second time
@@ -233,22 +264,23 @@ func Load(paths, disable []string) (*Rules, error) {
 			if included[f] {
 				continue
 			}
-			src, err := read(f)
+			names, err := rs.load(f, read)
 			if err != nil {
-				return nil, err
+				failed(err)
+				continue
 			}
-			err = parseFile(f, src, rs, func(name string) ([]byte, error) {
-				included[name] = true
-				return read(name)
-			})
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", f, err)
+			for _, n := range names {
+				included[n] = true
 			}
 		}
 	}
+	for _, d := range rs.dropped {
+		problems = append(problems, clean(d, 300))
+	}
 	for _, pat := range disable {
 		if _, err := path.Match(pat, ""); err != nil {
-			return nil, fmt.Errorf("invalid pattern %q", pat)
+			failed(fmt.Errorf("invalid pattern %q", pat))
+			continue
 		}
 		used := false
 		for _, r := range rs.rules {
@@ -263,10 +295,58 @@ func Load(paths, disable []string) (*Rules, error) {
 	}
 	rs.digest = hex.EncodeToString(h.Sum(nil))
 	rs.index()
+	if rs.Len() == 0 && rs.Disabled() == 0 && len(problems) == 0 {
+		problems = append(problems, fmt.Sprintf("the rule files have no rule to look for (%d skipped)", len(rs.Skipped)))
+	}
+	const shown = 3
+	if n := len(problems); n > shown {
+		problems = append(problems[:shown], fmt.Sprintf("and %d more problems", n-shown))
+	}
+	if len(problems) > 0 {
+		return rs, errors.New(strings.Join(problems, "; "))
+	}
 	return rs, nil
 }
 
+// load adds the rules of a file, all or none, and returns the names of the
+// files it includes.
+func (rs *Rules) load(f string, read func(string) ([]byte, error)) (names []string, err error) {
+	rules, skipped, files, dropped, used := len(rs.rules), len(rs.Skipped), rs.Files, len(rs.dropped), rs.used
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("%s: internal error reading the rules: %v", f, p)
+		}
+		if err != nil {
+			clear(rs.rules[rules:])
+			rs.rules, rs.Skipped, rs.Files, rs.dropped, rs.used = rs.rules[:rules], rs.Skipped[:skipped], files, rs.dropped[:dropped], used
+		}
+	}()
+	src, err := read(f)
+	if err != nil {
+		return nil, err
+	}
+	// What is left of an interrupted download.
+	if len(bytes.TrimSpace(src)) == 0 {
+		return nil, fmt.Errorf("%s: the file is empty", f)
+	}
+	err = parseFile(f, src, rs, func(name string) ([]byte, error) {
+		names = append(names, name)
+		return read(name)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", f, err)
+	}
+	return names, nil
+}
+
 func ruleFiles(p string) ([]string, error) {
+	if geteuid() == 0 {
+		// Before following it: a link that others can change would lead
+		// root to any file.
+		if err := trusted(p); err != nil {
+			return nil, err
+		}
+	}
 	info, err := os.Stat(p)
 	if err != nil {
 		return nil, err

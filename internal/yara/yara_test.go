@@ -1,6 +1,7 @@
 package yara
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,7 +26,7 @@ func matched(rs *Rules, data string) string {
 }
 
 func matchedFile(rs *Rules, f File) string {
-	i, err := rs.Match(f)
+	i, err := rs.Match(context.Background(), f)
 	if err != nil {
 		return "error: " + err.Error()
 	}
@@ -267,7 +268,6 @@ func TestUnsupportedRulesAreSkipped(t *testing.T) {
 		rule b64 { strings: $a = "abc" base64 condition: $a }
 		rule backref { strings: $a = /(a)\1/ condition: $a }
 		rule lookahead { strings: $a = /a(?=b)/ condition: $a }
-		rule highbyte { strings: $a = /\xff\xfe/ condition: $a }
 		rule wideregex { strings: $a = /\babc/ wide condition: $a }
 		rule percent { strings: $a = "a" $b = "b" condition: 50% of them }
 		rule strop { condition: "a" contains "b" }
@@ -284,7 +284,7 @@ func TestUnsupportedRulesAreSkipped(t *testing.T) {
 	}
 	want := map[string]string{
 		"module": "module pe", "loop": "for loops", "xored": "modifier xor", "b64": "modifier base64",
-		"backref": "RE2", "lookahead": "RE2", "highbyte": "above 0x7f", "wideregex": "wide regular expression with \\b",
+		"backref": "RE2", "lookahead": "RE2", "wideregex": "wide regular expression with \\b",
 		"percent": "percentages", "strop": "text in conditions", "depends": "uses rule module",
 		"broken": "syntax error: line 1: undefined string $b", "ok": "same name",
 	}
@@ -436,7 +436,7 @@ func TestLoad(t *testing.T) {
 	if got := matched(rs, "eval"); got != "" {
 		t.Errorf("disabled rule matched: %s", got)
 	}
-	i, err := rs.Match(File{Data: []byte("c99"), Size: 3})
+	i, err := rs.Match(context.Background(), File{Data: []byte("c99"), Size: 3})
 	if err != nil || i < 0 || !strings.HasSuffix(rs.Rule(i).File, "more.YARA") {
 		t.Errorf("rule of the second file: %d", i)
 	}

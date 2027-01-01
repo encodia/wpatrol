@@ -35,7 +35,13 @@ type ContentMalware struct {
 	// ones could not be loaded.
 	rules    *yara.Rules
 	rulesErr error
+	// slow counts the files on which the rules took too long.
+	slow int
 }
+
+// maxSlowFiles is how many files the rules may take too long on, in a whole
+// scan, before they are turned off for the rest of it.
+const maxSlowFiles = 20
 
 // NewContentMalware returns the check. With a state directory in env the
 // per-file results are cached there.
@@ -46,13 +52,21 @@ func NewContentMalware(env *Env) *ContentMalware {
 	}
 	if env != nil {
 		c.rules, c.rulesErr = env.MalwareRules, env.MalwareRulesErr
+		if c.rules != nil && c.rules.Len() == 0 {
+			c.rules = nil
+		}
+		if c.rules != nil {
+			// The most severe rule that matches a file is the one reported.
+			c.rules.Prioritise(func(r *yara.Rule) int { return int(ruleSeverity(r)) })
+		}
 	}
 	return c
 }
 
 // rulePrefix marks, in the cache, a result that is a YARA rule: the index
-// of the rule follows. The cache version includes the digest of the rules,
-// so an index always refers to the rules it was computed with.
+// of the rule follows. The cache version includes the digest of the rules
+// and the version of the engine, so an index always refers to the rules it
+// was computed with.
 const rulePrefix = "yara:"
 
 // cacheVersion is the version of the cache files: results computed with
@@ -61,7 +75,7 @@ func (c *ContentMalware) cacheVersion() string {
 	if c.rules == nil {
 		return cacheVersion
 	}
-	return cacheVersion + "+rules-" + c.rules.Digest()
+	return cacheVersion + "+rules-" + yara.EngineVersion + "-" + c.rules.Digest()
 }
 
 // runRules is replaced in tests.
@@ -69,11 +83,17 @@ var runRules = (*yara.Rules).Match
 
 // matchRules returns the cache result of the first rule matching data, as
 // read by readHeadTail from a file of size bytes.
-func (c *ContentMalware) matchRules(data []byte, size int64) (string, error) {
+func (c *ContentMalware) matchRules(ctx context.Context, data []byte, size int64) (string, error) {
 	if c.rules == nil {
 		return "", nil
 	}
-	i, err := runRules(c.rules, ruleFile(data, size))
+	if c.slow >= maxSlowFiles {
+		return "", fmt.Errorf("turned off after %d files that took too long", c.slow)
+	}
+	i, err := runRules(c.rules, ctx, ruleFile(data, size))
+	if errors.Is(err, yara.ErrLimit) {
+		c.slow++
+	}
 	if err != nil || i < 0 {
 		return "", err
 	}
@@ -242,7 +262,10 @@ func (c *ContentMalware) Run(ctx context.Context, site discovery.Site) ([]findin
 				result = matchPHPFile(data)
 			}
 			if result == "" && name != ".htaccess" {
-				if result, err = c.matchRules(data, info.Size()); err != nil {
+				if result, err = c.matchRules(ctx, data, info.Size()); err != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
 					// Not cached: the next scan tries again.
 					if ruleFailures++; ruleFailures == 1 {
 						ruleFailure = path + ": " + err.Error()
@@ -283,7 +306,11 @@ func (c *ContentMalware) Run(ctx context.Context, site discovery.Site) ([]findin
 		problems = append(problems, fmt.Sprintf("%d files checked only with the built-in signatures, the malware rules failed (%s)", ruleFailures, ruleFailure))
 	}
 	if c.rulesErr != nil {
-		problems = append(problems, "malware rules not loaded, only the built-in signatures were checked: "+c.rulesErr.Error())
+		what := "some malware rules not loaded: "
+		if c.rules == nil {
+			what = "malware rules not loaded, only the built-in signatures were checked: "
+		}
+		problems = append(problems, what+c.rulesErr.Error())
 	}
 	if len(problems) > 0 {
 		return out, errors.New(strings.Join(problems, "; "))

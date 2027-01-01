@@ -1,7 +1,9 @@
 package checks
 
 import (
+	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -37,8 +39,13 @@ rule SUSP_Generic {
 
 func loadTestRules(t *testing.T, src string, disable ...string) *yara.Rules {
 	t.Helper()
-	p := filepath.Join(t.TempDir(), "test.yar")
+	dir := t.TempDir()
+	p := filepath.Join(dir, "test.yar")
 	write(t, p, src)
+	// Root refuses rules that others can change, whatever the umask.
+	if err := errors.Join(os.Chmod(dir, 0o755), os.Chmod(p, 0o644)); err != nil {
+		t.Fatal(err)
+	}
 	rs, err := yara.Load([]string{p}, disable)
 	if err != nil {
 		t.Fatal(err)
@@ -149,6 +156,12 @@ func TestRuleSeverityAndMessage(t *testing.T) {
 			t.Errorf("rule %s: %v, want %v", r.Name, ruleSeverity(r), want[r.Name])
 		}
 	}
+	for score, want := range map[string]findings.Severity{"0": findings.Medium, "59": findings.Medium, "60": findings.High,
+		"79": findings.High, "80": findings.Critical, "100": findings.Critical, "101": findings.High, "": findings.High} {
+		if got := ruleSeverity(&yara.Rule{Meta: map[string]string{"score": score}}); got != want {
+			t.Errorf("score %q: %v, want %v", score, got, want)
+		}
+	}
 	if m := ruleMessage(rs.Rule(len(want) - 1)); !strings.HasSuffix(m, strings.Repeat("é", 200)+"…") {
 		t.Errorf("message not truncated: %q", m)
 	}
@@ -162,11 +175,11 @@ func TestContentMalwareRulesFailure(t *testing.T) {
 	write(t, filepath.Join(content, "plugins/a/known.php"), "<?php @eval(base64_decode('x'));")
 	write(t, filepath.Join(content, "plugins/a/z.php"), "<?php // wso_test_marker")
 	fail := true
-	runRules = func(rs *yara.Rules, f yara.File) (int, error) {
+	runRules = func(rs *yara.Rules, ctx context.Context, f yara.File) (int, error) {
 		if fail && strings.Contains(string(f.Data), "breaks") {
 			return -1, errors.New("internal error matching rule X")
 		}
-		return rs.Match(f)
+		return rs.Match(ctx, f)
 	}
 	defer func() { runRules = (*yara.Rules).Match }()
 
@@ -219,7 +232,7 @@ func TestRulesOnPartOfFile(t *testing.T) {
 		if len(rs.Skipped) > 0 {
 			t.Fatal(rs.Skipped)
 		}
-		if i, err := rs.Match(ruleFile(data, size)); err != nil || (i == 0) != want {
+		if i, err := rs.Match(context.Background(), ruleFile(data, size)); err != nil || (i == 0) != want {
 			t.Errorf("%s: %d %v, want %v", cond, i, err, want)
 		}
 	}
@@ -227,3 +240,44 @@ func TestRulesOnPartOfFile(t *testing.T) {
 
 // markMD5 is the MD5 of "mark".
 const markMD5 = "ea82410c7a9991816b5eeeebe195e20a"
+
+// The most severe rule is reported, not the first one.
+func TestMostSevereRuleWins(t *testing.T) {
+	content := t.TempDir()
+	write(t, filepath.Join(content, "plugins/a/x.php"), "<?php // common evil")
+	env := &Env{MalwareRules: loadTestRules(t, `
+		rule generic { meta: score = 50 strings: $a = "common" condition: $a }
+		rule shell { meta: score = 95 strings: $a = "evil" condition: $a }`)}
+	fs, err := NewContentMalware(env).Run(t.Context(), discovery.Site{WebRoot: "/srv/site", ContentDir: content})
+	if err != nil || len(fs) != 1 || fs[0].Severity != findings.Critical || !strings.Contains(fs[0].Message, "shell") {
+		t.Errorf("%v\n%s", err, messages(fs))
+	}
+}
+
+// Rules that take too long are turned off for the rest of the scan, and the
+// scan says it.
+func TestSlowRulesAreTurnedOff(t *testing.T) {
+	content := t.TempDir()
+	for i := range maxSlowFiles + 5 {
+		write(t, filepath.Join(content, "plugins/a", strings.Repeat("x", i+1)+".php"), "<?php")
+	}
+	calls := 0
+	runRules = func(*yara.Rules, context.Context, yara.File) (int, error) { calls++; return -1, yara.ErrLimit }
+	defer func() { runRules = (*yara.Rules).Match }()
+	env := &Env{MalwareRules: loadTestRules(t, testRules)}
+	_, err := NewContentMalware(env).Run(t.Context(), discovery.Site{WebRoot: "/srv/site", ContentDir: content})
+	if calls != maxSlowFiles || err == nil || !strings.Contains(err.Error(), "25 files checked only") {
+		t.Errorf("%d calls, %v", calls, err)
+	}
+}
+
+// Some rule files could not be loaded: the others are used.
+func TestContentMalwareSomeRulesNotLoaded(t *testing.T) {
+	content := t.TempDir()
+	write(t, filepath.Join(content, "plugins/a/x.php"), "<?php // wso_test_marker")
+	env := &Env{MalwareRules: loadTestRules(t, testRules), MalwareRulesErr: errors.New("b.yar: the file is empty")}
+	fs, err := NewContentMalware(env).Run(t.Context(), discovery.Site{WebRoot: "/srv/site", ContentDir: content})
+	if len(fs) != 1 || err == nil || !strings.Contains(err.Error(), "some malware rules not loaded: b.yar") {
+		t.Errorf("%v\n%s", err, messages(fs))
+	}
+}

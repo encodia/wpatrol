@@ -3,12 +3,16 @@
 package yara
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // Rule sets are written by others and updated by themselves: whatever they
@@ -144,7 +148,7 @@ func (panicExpr) eval(*scan) value { panic("bug") }
 func TestMatchRecovers(t *testing.T) {
 	rs := mustParse(t, `rule broken { condition: true }`)
 	rs.rules[0].cond = panicExpr{}
-	if i, err := rs.Match(File{Data: []byte("x"), Size: 1}); i != -1 || err == nil || !strings.Contains(err.Error(), "rule broken: bug") {
+	if i, err := rs.Match(context.Background(), File{Data: []byte("x"), Size: 1}); i != -1 || err == nil || !strings.Contains(err.Error(), "rule broken: bug") {
 		t.Errorf("%d %v", i, err)
 	}
 }
@@ -153,6 +157,11 @@ func writeFiles(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
+		t.Fatal(err)
+	}
+	// Whatever the umask: root refuses rules that others can change.
+	defer syscall.Umask(syscall.Umask(0o022))
+	if err := os.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	for name, src := range files {
@@ -217,7 +226,7 @@ func TestRootRefusesRulesOthersCanChange(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"rules/sub/a.yar": `rule ok { condition: true }`})
 	rules := filepath.Join(dir, "rules")
 	uid := uint32(0)
-	owner = func(fs.FileInfo) (uint32, bool) { return uid, true }
+	owner = func(fs.FileInfo) (uint32, uint32, bool) { return uid, 1000, true }
 	defer func() { geteuid, owner = os.Geteuid, ownerOf }()
 	for _, rel := range []string{"sub/a.yar", "sub", "."} {
 		p := filepath.Join(rules, rel)
@@ -256,7 +265,252 @@ func TestRootRefusesRulesOthersCanChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := ownerOf(info); !ok || int(got) != os.Geteuid() {
+	if got, _, ok := ownerOf(info); !ok || int(got) != os.Geteuid() {
 		t.Errorf("owner %d %v, want %d", got, ok, os.Geteuid())
+	}
+}
+
+// root makes every file look like it belongs to root, except those named.
+func asRoot(t *testing.T, others ...string) {
+	t.Helper()
+	geteuid = func() int { return 0 }
+	owner = func(info fs.FileInfo) (uint32, uint32, bool) {
+		for _, o := range others {
+			if info.Name() == o {
+				return 1000, 1000, true
+			}
+		}
+		return 0, 0, true
+	}
+	t.Cleanup(func() { geteuid, owner = os.Geteuid, ownerOf })
+}
+
+// A configured link that an ordinary user can change must not lead root to
+// any file: the error would quote it.
+func TestRootChecksConfiguredLinks(t *testing.T) {
+	dir := writeFiles(t, map[string]string{
+		"shadow":         "secret:x",
+		"home/dir/x":     "",
+		"safe/rules.yar": `rule ok { condition: true }`,
+	})
+	link := func(from, to string) string {
+		p := filepath.Join(dir, from)
+		if err := os.Symlink(to, p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	byUser := link("home/rules.yar", filepath.Join(dir, "shadow"))
+	ofUser := link("bob.yar", "safe/rules.yar")
+	throughHome := link("via", "home/../safe")
+	safe := link("current", "./safe")
+	asRoot(t, "home", "bob.yar")
+	for _, p := range []string{byUser, ofUser, filepath.Join(throughHome, "rules.yar")} {
+		_, err := Load([]string{p}, nil)
+		if err == nil || !strings.Contains(err.Error(), "not by root") || strings.Contains(err.Error(), "secret") {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+	for _, p := range []string{safe, filepath.Join(safe, "rules.yar")} {
+		if rs, err := Load([]string{p}, nil); err != nil || rs.Len() != 1 {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+}
+
+// Small files that would ask for a lot of memory or time.
+func TestExpensiveRulesAreSkipped(t *testing.T) {
+	rep := strings.Repeat
+	chain := "import \"pe\" rule r0 { condition: pe.x }\n"
+	for i := 1; i < 10000; i++ {
+		chain += fmt.Sprintf("rule r%d { condition: r%d }\n", i, i-1)
+	}
+	strs := "rule r { strings: "
+	for i := range 10000 {
+		strs += fmt.Sprintf(`$a%d = "x%d" `, i, i)
+	}
+	sets := strs + "condition: any of them" + rep(" or 2 of ($*)", 10000) + " }"
+	regexes := ""
+	for i := range 200 {
+		regexes += fmt.Sprintf("rule r%d { strings: $a = /%sx%d/ condition: $a }\n", i, rep("[a-c]{1000}", 10), i)
+	}
+	for name, c := range map[string]struct{ src, reason string }{
+		"chain of skipped rules": {chain, "uses rule r"},
+		"sets":                   {sets, "strings in sets"},
+		"one regex":              {`rule r { strings: $a = /` + rep("[a-c]{1000}", 400) + `/ condition: $a }`, "too large"},
+		"many regexes":           {regexes, "instructions"},
+		"nested repeats":         {`rule r { strings: $a = /((a{100}){100}){100}/ condition: $a }`, "RE2"},
+		"hex branches":           {"rule r { strings: $a = { 41 " + rep("[0-9] 41 ", 300) + "} condition: $a }", "variable jumps"},
+		"long text in errors":    {`rule r { condition: ` + rep("x", 1<<20) + ` }`, "unknown identifier"},
+	} {
+		rs, err := Parse("x.yar", []byte(c.src))
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if len(rs.Skipped) == 0 {
+			t.Errorf("%s: nothing skipped", name)
+			continue
+		}
+		last := rs.Skipped[len(rs.Skipped)-1]
+		if !strings.Contains(last.Reason, c.reason) {
+			t.Errorf("%s: %s", name, last.Reason)
+		}
+		for _, s := range rs.Skipped {
+			if len(s.Reason) > 1000 {
+				t.Fatalf("%s: reason of %d bytes", name, len(s.Reason))
+			}
+		}
+	}
+	if _, err := Parse("x.yar", []byte("rule "+rep("x", 1<<20)+" { condition: true }")); err == nil || len(err.Error()) > 1000 {
+		t.Error("long name")
+	}
+}
+
+// Matching ends at the deadline, whatever takes the time, and when the scan
+// is interrupted.
+func TestMatchingIsInterrupted(t *testing.T) {
+	defer func(d time.Duration) { maxTime = d }(maxTime)
+	maxTime = 300 * time.Millisecond
+	rep := strings.Repeat
+	same := ""
+	for i := range 20000 {
+		same += fmt.Sprintf(`$s%d = "aaaaaaaa" `, i)
+	}
+	hexes := ""
+	for i := range 2000 {
+		hexes += fmt.Sprintf("rule h%d { strings: $h = { 61 61 [0-] 61 61 [0-] 62 %02x %02x } condition: $h }\n", i, i/256, i%256)
+	}
+	data := []byte(rep("a", 2<<20))
+	for name, src := range map[string]string{
+		"regex":          `rule r { strings: $a = /` + rep("[a-c]{0,1000}", 15) + `x/ condition: $a }`,
+		"regex restarts": `rule r { strings: $a = /a(.*b)?/s condition: #a == 5 }`,
+		"same strings":   `rule r { strings: ` + same + `condition: #s1 == 1 and #s2 == 1 }`,
+		"hex strings":    hexes,
+	} {
+		rs := mustParse(t, src)
+		start := time.Now()
+		_, err := rs.Match(context.Background(), File{Data: data, Size: int64(len(data))})
+		took := time.Since(start)
+		if !errors.Is(err, ErrLimit) && took > maxTime {
+			t.Errorf("%s: %v after %v", name, err, took)
+		}
+		// Far more than it takes, for slow machines and the race detector.
+		if took > 20*time.Second {
+			t.Errorf("%s: took %v", name, took)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := mustParse(t, `rule r { strings: $a = "abcd" condition: $a }`).Match(ctx, File{Data: data, Size: 1}); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled: %v", err)
+	}
+}
+
+// Padding that almost matches must not hide what follows it.
+func TestPaddingDoesNotHideMatches(t *testing.T) {
+	for _, src := range []string{
+		`rule r { strings: $h = { 24 [0-200] 65 76 61 6c 28 } condition: $h }`,
+		`rule r { strings: $h = { 24 [0-] 65 76 61 6c 28 } condition: $h }`,
+		`rule r { strings: $h = { 24 ( 24 | 24 24 | 78 ) [0-300] ( 65 | 24 24 ) [0-3] 76 61 6c 28 } condition: $h }`,
+		`rule r { strings: $a = "$" condition: $a in (filesize - 9 .. filesize) }`,
+	} {
+		rs := mustParse(t, src)
+		pad := strings.Repeat("$", 500000)
+		if got := matched(rs, pad+"x eval($x"); got != "r" {
+			t.Errorf("%s: %q", src, got)
+		}
+		if got := matched(rs, pad+strings.Repeat(" ", 20)); got != "" {
+			t.Errorf("%s: %q without the payload", src, got)
+		}
+	}
+}
+
+// Regular expressions match bytes, as in YARA, and not UTF-8 characters.
+func TestRegexBytes(t *testing.T) {
+	long := strings.Repeat("é", 3000)
+	for _, c := range []struct{ cond, regex, data, want string }{
+		{"$r", `/eval..x/`, "evaléx", "r"},
+		{"$r", `/eval.x/`, "evaléx", ""},
+		{"$r", `/eval[^;]{8}x/`, "evaléééé" + "x", "r"},
+		{"$r", `/a\W\Wb/`, "aéb", "r"},
+		{"$r", `/[^\x00-\x7f]{4}/`, "éé", "r"},
+		{"$r", `/\xc3\xa9x/`, "éx", "r"},
+		{"$r", `/caffé/`, "un caffé", "r"},
+		{"$r", `/\xff\xfe/ wide`, "\xff\x00\xfe\x00", "r"},
+		{"$r", `/a.b/`, "a\xffb", "r"},
+		{"@r[1] == 6000 and !r[1] == 6", `/eva.\(./`, long + "eval(é", "r"},
+		{"#r == 2 and @r[2] == 6007", `/eval\(./`, long + "eval(é" + "eval(é", "r"},
+		{"#r == 2", `/\bab/`, "ab abab ab", ""},
+		{"#r == 3 and @r[3] == 8", `/\bab/`, "ab abab ab", "r"},
+		{"#r == 1", `/^a/`, "aaa", "r"},
+		{"@r[2] == 6005", `/\bab/`, "ab" + long + " \xe9ab", ""},
+		{"@r[2] == 6003", `/\bab/`, "ab" + long + " ab", "r"},
+	} {
+		rs := mustParse(t, `rule r { strings: $r = `+c.regex+` condition: `+c.cond+` }`)
+		if got := matched(rs, c.data); got != c.want {
+			t.Errorf("%s with %s: %q, want %q", c.regex, c.cond, got, c.want)
+		}
+	}
+}
+
+// A file that cannot be read does not turn off the others, and nothing is
+// lost silently.
+func TestLoadKeepsTheGoodFiles(t *testing.T) {
+	const ok = `rule ok { condition: true }`
+	dir := writeFiles(t, map[string]string{
+		"mixed/0.yar":        `rule lost { condition: true } garbage`,
+		"mixed/1.yar":        ok,
+		"mixed/2.yar":        `include "inc/x.yar" }`,
+		"mixed/inc/x.yar":    `rule included { condition: true }`,
+		"empty/a.yar":        " \n",
+		"empty/b.yar":        ok,
+		"only/a.yar":         "\n",
+		"comments/a.yar":     "// nothing here",
+		"comments/b.yar":     ok,
+		"skipped/a.yar":      `rule a { condition: pe.x }`,
+		"global/a.yar":       `global rule g { condition: pe.x } rule a { condition: true }`,
+		"global/b.yar":       ok,
+		"control/a.yar":      "rule a { condition: true } include \"\x1b[2J\nfake\"",
+		"disabled/rules.yar": ok,
+	})
+	for _, c := range []struct {
+		path  string
+		rules int
+		err   string
+	}{
+		{"mixed", 2, "0.yar: line 1"}, {"empty", 1, "a.yar: the file is empty"}, {"only", 0, "empty"}, {"comments", 1, ""},
+		{"skipped", 0, "no rule to look for (1 skipped)"}, {"global", 1, "global rule g could not be loaded"},
+		{"control", 0, "include"}, {"missing", 0, "no such file"},
+	} {
+		rs, err := Load([]string{filepath.Join(dir, c.path)}, nil)
+		if rs == nil || rs.Len() != c.rules || (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) && c.path != "control" {
+			t.Errorf("%s: %+v %v", c.path, rs.Len(), err)
+		}
+		if err != nil && strings.ContainsAny(err.Error(), "\x1b\n") {
+			t.Errorf("%s: control characters in %q", c.path, err)
+		}
+	}
+	if rs, err := Load([]string{filepath.Join(dir, "missing"), filepath.Join(dir, "comments")}, nil); err == nil || rs.Len() != 1 {
+		t.Errorf("a missing path: %v", err)
+	}
+	if _, err := Load([]string{filepath.Join(dir, "disabled")}, []string{"ok"}); err != nil {
+		t.Errorf("rules all disabled by the configuration: %v", err)
+	}
+}
+
+func TestPrioritise(t *testing.T) {
+	rs := mustParse(t, `rule a { condition: true } rule b { condition: true } rule c { condition: true }`)
+	rank := map[string]int{"a": 1, "b": 2, "c": 2}
+	rs.Prioritise(func(r *Rule) int { return rank[r.Name] })
+	if got := matched(rs, "x"); got != "b" {
+		t.Errorf("%s", got)
+	}
+}
+
+func TestWideAndASCIIAtTheSameOffset(t *testing.T) {
+	rs := mustParse(t, `rule r { strings: $a = "a" wide ascii $b = /[ab]/ wide ascii condition: #a == 2 and #b == 2 and !a[1] == 2 and !b[2] == 1 }`)
+	if got := matched(rs, "a\x00-a"); got != "r" {
+		t.Errorf("%q", got)
 	}
 }

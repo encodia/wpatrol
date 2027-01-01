@@ -113,18 +113,19 @@ func newConfigCmd() *cobra.Command {
 				fmt.Fprintf(w, "  malware rules: off\n")
 				return nil
 			}
+			// What could be loaded is used even when there is an error.
 			rules, err := loadMalwareRules(cfg)
-			if err != nil {
-				fmt.Fprintf(w, "  malware rules: %s\n", out.warn("not loaded: "+err.Error()))
-				return fmt.Errorf("malware_rules: %w", err)
-			}
 			fmt.Fprintf(w, "  malware rules: %s\n", rulesSummary(rules))
 			for _, d := range rules.UnusedDisable {
 				fmt.Fprintln(w, out.warn("  malware_rules.disable: no rule matches "+d))
 			}
 			if len(rules.Skipped) > 0 {
-				fmt.Fprintln(w, "  rules skipped (YARA features wpatrol does not support):")
+				fmt.Fprintln(w, "  rules skipped (errors, or YARA features wpatrol does not support):")
 				printSkippedRules(w, out, rules)
+			}
+			if err != nil {
+				fmt.Fprintln(w, out.warn("  malware rules not loaded: "+err.Error()))
+				return fmt.Errorf("malware_rules: %w", err)
 			}
 			return nil
 		},

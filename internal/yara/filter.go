@@ -36,8 +36,12 @@ type atomEntry struct {
 }
 
 // maxStarts bounds the candidate starts recorded for a form of a text
-// string; beyond it the string is searched in the whole file.
-const maxStarts = 1 << 16
+// string, maxAllStarts those of all the strings; beyond them strings are
+// searched in the whole file.
+const (
+	maxStarts    = 1 << 16
+	maxAllStarts = 1 << 20
+)
 
 // candidates is what the filter found in a file.
 type candidates struct {
@@ -72,18 +76,27 @@ func (rs *Rules) index() {
 		}
 	}
 	rs.filter = f
+	rs.order = make([]int, len(rs.rules))
+	for i := range rs.order {
+		rs.order[i] = i
+	}
 }
 
 // find looks for every atom in lower.
-func (f *atomFilter) find(lower []byte) *candidates {
+func (f *atomFilter) find(lower []byte, clk *clock) *candidates {
+	recorded := 0
 	c := &candidates{may: make([]bool, f.n), starts: map[int][]int32{}, overflow: map[int]bool{}}
 	for i := 0; i+atomLen <= len(lower); i++ {
+		if i%4096 == 0 {
+			clk.check()
+		}
 		w := binary.LittleEndian.Uint32(lower[i:])
 		h := atomHash(w)
 		if f.bits[h/64]&(1<<(h%64)) == 0 {
 			continue
 		}
 		for _, e := range f.atoms[w] {
+			clk.tick()
 			if e.variant < 0 && c.may[e.id] {
 				continue
 			}
@@ -98,11 +111,12 @@ func (f *atomFilter) find(lower []byte) *candidates {
 			if c.overflow[k] {
 				continue
 			}
-			if len(c.starts[k]) == maxStarts {
+			if len(c.starts[k]) == maxStarts || recorded == maxAllStarts {
 				c.overflow[k] = true
 				delete(c.starts, k)
 				continue
 			}
+			recorded++
 			c.starts[k] = append(c.starts[k], int32(i-e.off))
 		}
 	}

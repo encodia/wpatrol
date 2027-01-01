@@ -34,7 +34,7 @@ type fileParser struct {
 	toks    []token
 	pos     int
 	rules   map[string]*Rule
-	skipped map[string]string
+	skipped map[string]bool
 	ns      *namespace
 	out     *Rules
 	// read returns the content of an included file (nil: include is an
@@ -49,25 +49,8 @@ type fileParser struct {
 	skippedGlobal string
 }
 
-// Limits on what a rule file can ask for: rule sets come from third parties,
-// and a stack overflow or the exhaustion of the memory would stop the scan
-// without a chance to recover. Real rules stay far below them.
-const (
-	// maxIncludeDepth bounds nested includes.
-	maxIncludeDepth = 16
-	// maxRuleTokens bounds the length of a rule.
-	maxRuleTokens = 1 << 20
-	// maxDepth bounds nested parentheses, indexes, not and minus.
-	maxDepth = 200
-	// maxOperators bounds the arithmetic operators of a condition: each
-	// one nests the expression on its left.
-	maxOperators = 1000
-	// maxReferences bounds the chains of rules that use other rules.
-	maxReferences = 100
-)
-
 func parseFile(file string, src []byte, out *Rules, read func(string) ([]byte, error)) error {
-	fp := &fileParser{file: file, lex: newLexer(string(src)), rules: map[string]*Rule{}, skipped: map[string]string{},
+	fp := &fileParser{file: file, lex: newLexer(string(src)), rules: map[string]*Rule{}, skipped: map[string]bool{},
 		ns: &namespace{}, out: out, read: read, including: []string{file}, included: map[string]bool{}}
 	if err := fp.parse(); err != nil {
 		return err
@@ -84,6 +67,7 @@ func parseFile(file string, src []byte, out *Rules, read func(string) ([]byte, e
 		}
 		clear(out.rules[len(kept):])
 		out.rules = kept
+		out.dropped = append(out.dropped, fmt.Sprintf("%s: global rule %s could not be loaded, so no rule of the file is used", file, fp.skippedGlobal))
 	}
 	return nil
 }
@@ -212,6 +196,12 @@ func (fp *fileParser) rule() error {
 	if t.kind != tIdent || keywords[t.text] || t.text[0] >= '0' && t.text[0] <= '9' {
 		return fmt.Errorf("line %d: invalid rule name %s", t.line, t)
 	}
+	if len(t.text) > maxName {
+		return fmt.Errorf("line %d: rule name longer than %d characters", t.line, maxName)
+	}
+	if fp.out.used.rules++; fp.out.used.rules > maxRules {
+		return fmt.Errorf("line %d: more than %d rules in total", t.line, maxRules)
+	}
 	// Cloned, as everything that is kept: a piece of the source would keep
 	// the whole file in memory.
 	r.Name = strings.Clone(t.text)
@@ -279,9 +269,8 @@ func (fp *fileParser) rule() error {
 }
 
 func (fp *fileParser) skip(name, reason string) {
-	if _, ok := fp.skipped[name]; !ok {
-		fp.skipped[name] = reason
-	}
+	reason = clean(reason, 200)
+	fp.skipped[name] = true
 	fp.out.Skipped = append(fp.out.Skipped, Skipped{File: fp.file, Rule: name, Reason: reason})
 }
 
@@ -368,7 +357,7 @@ func (bp *bodyParser) parse() error {
 				return fmt.Errorf("line %d: invalid value of meta %s", v.line, key)
 			}
 			if _, ok := bp.rule.Meta[key]; !ok && usedMeta[key] {
-				bp.rule.Meta[strings.Clone(key)] = strings.Clone(val)
+				bp.rule.Meta[strings.Clone(key)] = clean(val, 1000)
 			}
 		}
 	}
@@ -401,6 +390,10 @@ var usedMeta = map[string]bool{"description": true, "severity": true, "score": t
 var supportedModifiers = map[string]bool{"nocase": true, "wide": true, "ascii": true, "fullword": true, "private": true}
 
 func (bp *bodyParser) stringDef() error {
+	used := &bp.fp.out.used
+	if err := add(&used.strings, 1, maxStrings, "strings"); err != nil {
+		return err
+	}
 	idTok := bp.next()
 	id := strings.Clone(idTok.text)
 	if strings.HasSuffix(id, "*") {
@@ -437,6 +430,12 @@ func (bp *bodyParser) stringDef() error {
 		return fmt.Errorf("line %d: invalid value of %s", val.line, id)
 	}
 	if err != nil {
+		return err
+	}
+	if err := add(&used.hex, p.hexSize, maxTotalHex, "elements of hex strings"); err != nil {
+		return err
+	}
+	if err := add(&used.regex, p.regexSize, maxTotalRegex, "instructions of regular expressions"); err != nil {
 		return err
 	}
 	bp.patterns[id] = p
@@ -578,6 +577,9 @@ var reads = map[string]readExpr{
 }
 
 func (bp *bodyParser) primary() (expr, error) {
+	if err := add(&bp.fp.out.used.terms, 1, maxTerms, "terms of conditions"); err != nil {
+		return nil, err
+	}
 	t := bp.next()
 	switch t.kind {
 	case tNumber:
@@ -695,8 +697,10 @@ func (bp *bodyParser) primary() (expr, error) {
 			}
 			return ruleExpr{r}, nil
 		}
-		if reason, ok := bp.fp.skipped[t.text]; ok {
-			return nil, unsupported("uses rule %s, not loaded (%s)", t.text, reason)
+		if _, ok := bp.fp.skipped[t.text]; ok {
+			// Without its reason: in a chain of rules each would repeat
+			// all the ones before.
+			return nil, unsupported("uses rule %s, not loaded", t.text)
 		}
 		return nil, fmt.Errorf("line %d: unknown identifier %s", t.line, t.text)
 	}
@@ -752,6 +756,9 @@ func (bp *bodyParser) of(e ofExpr) (expr, error) {
 			}
 			if t.kind != tString {
 				return nil, fmt.Errorf("line %d: expected a string in the set, found %s", t.line, t)
+			}
+			if err := add(&bp.fp.out.used.setWork, len(bp.rule.patterns), maxSetWork, "strings in sets"); err != nil {
+				return nil, err
 			}
 			n := 0
 			for _, p := range bp.rule.patterns {

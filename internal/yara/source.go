@@ -3,6 +3,7 @@ package yara
 import (
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,20 +23,17 @@ type source struct {
 	roots []string
 }
 
-func newSource(paths []string) (*source, error) {
+func newSource(paths []string) *source {
 	s := &source{files: map[string]bool{}}
 	for _, p := range paths {
-		abs, err := filepath.Abs(p)
+		// A path that cannot be resolved is reported when it is read.
+		real, err := filepath.EvalSymlinks(p)
 		if err != nil {
-			return nil, err
-		}
-		real, err := filepath.EvalSymlinks(abs)
-		if err != nil {
-			return nil, err
+			continue
 		}
 		info, err := os.Stat(real)
 		if err != nil {
-			return nil, err
+			continue
 		}
 		if !info.IsDir() {
 			s.files[real] = true
@@ -43,20 +41,21 @@ func newSource(paths []string) (*source, error) {
 		}
 		s.roots = append(s.roots, real)
 	}
-	return s, nil
+	return s
 }
 
-// root returns the longest configured directory that contains a file, ""
-// when there is none.
-func (s *source) root(real string) string {
-	best := ""
+// allowed reports whether a file is one of the configuration or a rule file
+// in its directories.
+func (s *source) allowed(real string) bool {
+	if s.files[real] {
+		return true
+	}
 	for _, r := range s.roots {
-		rel, err := filepath.Rel(r, real)
-		if err == nil && filepath.IsLocal(rel) && len(r) > len(best) {
-			best = r
+		if rel, err := filepath.Rel(r, real); err == nil && filepath.IsLocal(rel) {
+			return isRuleFile(real)
 		}
 	}
-	return best
+	return false
 }
 
 func isRuleFile(name string) bool {
@@ -75,8 +74,7 @@ func (s *source) read(name string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	root := s.root(real)
-	if !s.files[real] && (root == "" || !isRuleFile(real)) {
+	if !s.allowed(real) {
 		if real != abs {
 			name += " (a link to " + real + ")"
 		}
@@ -91,14 +89,10 @@ func (s *source) read(name string) ([]byte, error) {
 		return nil, fmt.Errorf("%s: not a regular file", name)
 	}
 	if geteuid() == 0 {
-		// The file and its directories, up to the configured one.
-		for p := real; ; p = filepath.Dir(p) {
-			if err := trusted(p); err != nil {
-				return nil, err
-			}
-			if p == root || p == filepath.Dir(p) {
-				break
-			}
+		// Once nobody else can change what the name leads to, it cannot
+		// change between this check and the opening either.
+		if err := trusted(abs); err != nil {
+			return nil, err
 		}
 	}
 	f, err := os.Open(real)
@@ -116,18 +110,57 @@ func (s *source) read(name string) ([]byte, error) {
 	return data, nil
 }
 
-// trusted returns an error when users other than root can change a file or
-// directory of rules: they could turn the rules off, or slow every scan.
+// trusted returns an error when users other than root can change what an
+// absolute path leads to: they could turn the rules off, slow every scan, or
+// point root to a file that they cannot read. It follows the path one name
+// at a time, links included, from the root directory.
 func trusted(p string) error {
-	info, err := os.Stat(p)
-	if err != nil {
-		return err
+	const sep = string(filepath.Separator)
+	names := func(p string) []string {
+		return strings.FieldsFunc(p, func(r rune) bool { return r == filepath.Separator })
 	}
-	if info.Mode().Perm()&0o022 != 0 {
-		return fmt.Errorf("%s: writable by other users (mode %04o): run chmod go-w", p, info.Mode().Perm())
-	}
-	if uid, ok := owner(info); ok && uid != 0 {
-		return fmt.Errorf("%s: owned by user %d and not by root: run chown root", p, uid)
+	dir, todo, links := sep, names(p), 0
+	for len(todo) > 0 {
+		name := todo[0]
+		todo = todo[1:]
+		switch name {
+		case ".":
+			continue
+		case "..":
+			dir = filepath.Dir(dir)
+			continue
+		}
+		cur := filepath.Join(dir, name)
+		info, err := os.Lstat(cur)
+		if err != nil {
+			return err
+		}
+		uid, gid, known := owner(info)
+		if known && uid != 0 {
+			return fmt.Errorf("%s: owned by user %d and not by root: rules read by root must be in directories of root", cur, uid)
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			if links++; links > 40 {
+				return fmt.Errorf("%s: too many symbolic links", p)
+			}
+			target, err := os.Readlink(cur)
+			if err != nil {
+				return err
+			}
+			if filepath.IsAbs(target) {
+				dir = sep
+			}
+			todo = append(names(target), todo...)
+			continue
+		}
+		perm := info.Mode().Perm()
+		others := perm&0o002 != 0 || perm&0o020 != 0 && !(known && gid == 0)
+		// In a sticky directory such as /tmp others cannot replace what
+		// belongs to root, but they could add to the rules.
+		if others && !(len(todo) > 0 && info.IsDir() && info.Mode()&fs.ModeSticky != 0) {
+			return fmt.Errorf("%s: writable by other users (mode %04o): run chmod go-w", cur, perm)
+		}
+		dir = cur
 	}
 	return nil
 }
