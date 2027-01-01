@@ -47,6 +47,8 @@ type Env struct {
 	// HTTPProbes adds the requests that look like an attack: xmlrpc.php
 	// and the enumeration of users.
 	HTTPProbes bool
+	// hosts shares the addresses of the sites among checks.
+	hosts *siteHosts
 	// MalwareRules are YARA rules that content-malware adds to its
 	// signatures (nil: none). MalwareRulesErr is why the configured rules
 	// could not be loaded: every site reports it as not fully checked.
@@ -60,6 +62,7 @@ func NewEnv() *Env {
 		HTTP:               &http.Client{Timeout: 30 * time.Second},
 		WordPressAPI:       "https://api.wordpress.org",
 		WordPressDownloads: "https://downloads.wordpress.org",
+		hosts:              &siteHosts{},
 	}
 }
 

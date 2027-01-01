@@ -25,6 +25,7 @@ jobs:
           - { package: ./internal/phpver, test: FuzzCompare }
           - { package: ./internal/checks, test: FuzzSignatures }
           - { package: ./internal/checks, test: FuzzPHPContent }
+          - { package: ./internal/checks, test: FuzzHtaccess }
           - { package: ./internal/yara, test: FuzzParse }
           - { package: ./internal/yara, test: FuzzMatch }
           - { package: ./internal/dbscan, test: FuzzScan }

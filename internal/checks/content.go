@@ -19,7 +19,9 @@ import (
 )
 
 // ContentMalware looks for known malware in themes, plugins, mu-plugins and
-// the other files of the content directory (uploads has its own check).
+// the other files of the content directory (uploads has its own check), and
+// for dangerous directives in their .htaccess files and in the one of the
+// web root.
 //
 // Plugins can hold thousands of files, so results are cached per file: a
 // later scan only reads files that are new or changed. Each site has its
@@ -32,6 +34,7 @@ import (
 type ContentMalware struct {
 	// dir holds the cache files ("" = no cache).
 	dir string
+	env *Env
 	// rules are the YARA rules (nil: none); rulesErr is why the configured
 	// ones could not be loaded.
 	rules    *yara.Rules
@@ -53,7 +56,7 @@ var (
 // NewContentMalware returns the check. With a state directory in env the
 // per-file results are cached there.
 func NewContentMalware(env *Env) *ContentMalware {
-	c := &ContentMalware{}
+	c := &ContentMalware{env: env}
 	if env != nil && env.StateDir != "" {
 		c.dir = filepath.Join(env.StateDir, "content-cache")
 	}
@@ -188,8 +191,8 @@ func (c *ContentMalware) Close() error {
 	return nil
 }
 
-// skipContentDirs are not scanned: caches, logs, backups (archives, not
-// executed) and dependencies of build tools.
+// skipContentDirs are not scanned, except for their .htaccess files: caches,
+// logs, backups (archives, not executed) and dependencies of build tools.
 var skipContentDirs = map[string]bool{
 	"cache": true, "wflogs": true, "upgrade": true, "upgrade-temp-backup": true,
 	"node_modules": true, ".git": true, "updraft": true, "ai1wm-backups": true,
@@ -213,8 +216,36 @@ const (
 var readForScan = readHeadTail
 
 func (c *ContentMalware) Run(ctx context.Context, site discovery.Site) ([]findings.Finding, error) {
+	var (
+		hits       []findings.Finding
+		htaccess   []htaccessHit
+		unreadable int
+	)
+	base := findings.Finding{Check: c.ID(), Site: site.WebRoot, Path: site.ContentDir}
+	// What an .htaccess means depends on the address of the site: these
+	// files are always read, not cached.
+	reviewer := newHtaccessReviewer(ctx, c.env, site)
+	visitHtaccess := func(path string) {
+		if v := reviewer.review(path); v.allowList || v.threats != "" {
+			htaccess = append(htaccess, htaccessHit{path: path, verdict: v, message: v.threats})
+		}
+	}
+	report := func() []findings.Finding {
+		return reportHtaccess(htaccess, base, "malware signature: an .htaccess that allows only a list of PHP files (known malware)",
+			"%d .htaccess files allow only a list of PHP files (known malware)")
+	}
+
+	// The web root has a finding of its own: ignoring it must not hide the
+	// files of the content directory.
+	visitHtaccess(filepath.Join(site.WebRoot, ".htaccess"))
+	rootFindings := report()
+	htaccess = nil
 	if site.ContentDir == "" {
-		return nil, errors.New("content directory unknown: themes and plugins not checked")
+		problems := []string{"content directory unknown: themes and plugins not checked"}
+		if g := reviewer.gap(); g != "" {
+			problems = append(problems, g)
+		}
+		return rootFindings, errors.New(strings.Join(problems, "; "))
 	}
 	cache := loadFileCache(c.cachePath(site), c.cacheVersion())
 	// A failure to save only means the next scan reads every file again.
@@ -222,16 +253,23 @@ func (c *ContentMalware) Run(ctx context.Context, site discovery.Site) ([]findin
 	uploads := filepath.Join(site.ContentDir, "uploads")
 	plugins := filepath.Join(site.ContentDir, "plugins")
 
+	// skipped is the directory being walked only for its .htaccess files,
+	// which work there as anywhere else ("" = none).
+	skipped := ""
 	var (
-		hits       []findings.Finding
-		unreadable int
 		// Files on which the rules failed, and why the first did.
 		ruleFailures int
 		ruleFailure  string
 		spent        time.Duration
 	)
 	visit := func(path string, d fs.DirEntry, err error) error {
+		if skipped != "" && !strings.HasPrefix(path+string(filepath.Separator), skipped) {
+			skipped = ""
+		}
 		if err != nil {
+			if skipped != "" && errors.Is(err, fs.ErrNotExist) {
+				return nil // caches change during the scan
+			}
 			unreadable++
 			if d != nil && d.IsDir() {
 				return fs.SkipDir
@@ -242,15 +280,27 @@ func (c *ContentMalware) Run(ctx context.Context, site discovery.Site) ([]findin
 			return ctx.Err()
 		}
 		if d.IsDir() {
-			if path == uploads || skipContentDirs[d.Name()] ||
-				(filepath.Dir(path) == plugins && securityPlugins[d.Name()]) {
+			if path == uploads {
 				return fs.SkipDir
+			}
+			if skipped == "" && (skipContentDirs[d.Name()] ||
+				(filepath.Dir(path) == plugins && securityPlugins[d.Name()])) {
+				skipped = path + string(filepath.Separator)
 			}
 			return nil
 		}
 		name := strings.ToLower(d.Name())
+		if name == ".htaccess" {
+			if d.Type().IsRegular() || d.Type()&fs.ModeSymlink != 0 {
+				visitHtaccess(path)
+			}
+			return nil
+		}
+		if skipped != "" {
+			return nil
+		}
 		isJS := strings.HasSuffix(name, ".js") || strings.HasSuffix(name, ".mjs")
-		if !d.Type().IsRegular() || !(isPHP(name) || isJS || name == ".htaccess") {
+		if !d.Type().IsRegular() || !(isPHP(name) || isJS) {
 			return nil
 		}
 		info, err := d.Info()
@@ -266,16 +316,12 @@ func (c *ContentMalware) Run(ctx context.Context, site discovery.Site) ([]findin
 				unreadable++
 				return nil
 			}
-			if name == ".htaccess" {
-				if malwareAllowList(data) != nil {
-					result = "an .htaccess that allows only a list of PHP files (known malware)"
-				}
-			} else if isJS {
+			if isJS {
 				result = matchJSFile(data)
 			} else {
 				result = matchPHPFile(data)
 			}
-			if result == "" && name != ".htaccess" {
+			if result == "" {
 				if result, err = c.matchRules(ctx, &spent, data, info.Size()); err != nil {
 					if ctx.Err() != nil {
 						return ctx.Err()
@@ -306,15 +352,23 @@ func (c *ContentMalware) Run(ctx context.Context, site discovery.Site) ([]findin
 		}
 	}
 
+	if err == nil {
+		err = ctx.Err()
+	}
 	sort.Slice(hits, func(i, j int) bool { return hits[i].Path < hits[j].Path })
-	out := groupHtaccess(hits)
-	out = capFindings(out, findings.Finding{Severity: findings.Critical, Check: c.ID(), Site: site.WebRoot, Path: site.ContentDir}, "more files with malware signatures")
+	summary := base
+	summary.Severity = findings.Critical
+	out := append(rootFindings, report()...)
+	out = append(out, capFindings(hits, summary, "more files with malware signatures")...)
 	if err != nil {
 		return out, err
 	}
 	var problems []string
 	if unreadable > 0 {
 		problems = append(problems, fmt.Sprintf("%d files or directories could not be read", unreadable))
+	}
+	if g := reviewer.gap(); g != "" {
+		problems = append(problems, g)
 	}
 	if ruleFailures > 0 {
 		problems = append(problems, fmt.Sprintf("%d files checked only with the built-in signatures, the malware rules failed (%s)", ruleFailures, ruleFailure))
@@ -330,29 +384,6 @@ func (c *ContentMalware) Run(ctx context.Context, site discovery.Site) ([]findin
 		return out, errors.New(strings.Join(problems, "; "))
 	}
 	return out, nil
-}
-
-// groupHtaccess merges the allow-list .htaccess files, which that malware
-// writes in every directory, into one finding.
-func groupHtaccess(hits []findings.Finding) []findings.Finding {
-	var out, ht []findings.Finding
-	for _, h := range hits {
-		if filepath.Base(h.Path) == ".htaccess" {
-			ht = append(ht, h)
-		} else {
-			out = append(out, h)
-		}
-	}
-	switch len(ht) {
-	case 0:
-	case 1:
-		out = append(out, ht[0])
-	default:
-		g := ht[0]
-		g.Message = fmt.Sprintf("%d .htaccess files allow only a list of PHP files (known malware)", len(ht))
-		out = append(out, g)
-	}
-	return out
 }
 
 // readHeadTail reads a whole file, or its first and last edgeBytes when it
