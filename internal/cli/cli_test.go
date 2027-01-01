@@ -116,6 +116,85 @@ func TestScanOutputFileAndSchedule(t *testing.T) {
 	}
 }
 
+func TestConfigCheckMalwareRules(t *testing.T) {
+	dir := t.TempDir()
+	rules := filepath.Join(dir, "rules.yar")
+	src := `rule Shell { strings: $a = "c99" condition: $a }
+rule SUSP_x { condition: true }
+rule Loop { strings: $a = "a" condition: for any i in (1..#a): (@a[i] < 10) }`
+	if err := os.WriteFile(rules, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfgFile := filepath.Join(dir, "config.yaml")
+	write := func(content string) {
+		if err := os.WriteFile(cfgFile, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("malware_rules: {paths: [" + rules + "], disable: [SUSP_*, NOPE]}")
+	out, err := run(t, "config", "check", "--config", cfgFile)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, want := range []string{"1 rules from 1 files, 1 disabled, 1 skipped", "no rule matches NOPE", "Loop", "for loops"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+
+	write("malware_rules: {paths: [" + filepath.Join(dir, "missing") + "]}")
+	if out, err := run(t, "config", "check", "--config", cfgFile); err == nil || !strings.Contains(out, "not loaded") {
+		t.Errorf("missing rules: %v\n%s", err, out)
+	}
+
+	write("")
+	if out, _ := run(t, "config", "check", "--config", cfgFile); !strings.Contains(out, "malware rules: off") {
+		t.Errorf("no rules:\n%s", out)
+	}
+}
+
+// The rules of the configuration reach the scan, with what is missing.
+func TestScanMalwareRules(t *testing.T) {
+	dir := t.TempDir()
+	site := filepath.Join(dir, "www", "site")
+	rules := filepath.Join(dir, "rules")
+	for name, src := range map[string]string{
+		"www/site/wp-config.php":                 "<?php\n$table_prefix = 'wp_';\nrequire_once ABSPATH . 'wp-settings.php';",
+		"www/site/wp-load.php":                   "<?php",
+		"www/site/wp-settings.php":               "<?php",
+		"www/site/wp-includes/version.php":       "<?php\n$wp_version = '7.2';",
+		"www/site/wp-content/plugins/shop/x.php": "<?php // scan_test_marker",
+		"rules/a.yar":                            `rule Scan_Test { strings: $a = "scan_test_marker" condition: $a } rule Loop { condition: pe.x }`,
+		"rules/b.yar":                            "",
+	} {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for p, mode := range map[string]os.FileMode{dir: 0o755, rules: 0o755, filepath.Join(rules, "a.yar"): 0o644, filepath.Join(rules, "b.yar"): 0o644} {
+		if err := os.Chmod(p, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := filepath.Join(dir, "config.yaml")
+	config := fmt.Sprintf("state_dir: %s\nreports: {max_age: 0}\ndiscovery: {roots: [%s]}\nmalware_rules: {paths: [%s], disable: [NOPE]}\n",
+		filepath.Join(dir, "state"), filepath.Dir(site), rules)
+	if err := os.WriteFile(cfg, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := run(t, "scan", "--config", cfg, "--level", "max")
+	for _, want := range []string{"malware rule (YARA): Scan_Test (a.yar)", "some malware rules not loaded", "b.yar: the file is empty",
+		"1 of the malware rules were skipped", "no rule matches NOPE"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+}
+
 func TestScanHeartbeat(t *testing.T) {
 	var beats []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

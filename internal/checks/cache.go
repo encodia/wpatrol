@@ -91,7 +91,7 @@ type cacheFile struct {
 }
 
 // loadFileCache reads a cache file written with the same version: results
-// computed by other code are not reused.
+// computed by other code, or with other YARA rules, are not reused.
 func loadFileCache(path, version string) *fileCache {
 	c := &fileCache{path: path, version: version, entries: map[string]cacheEntry{}}
 	if path == "" {

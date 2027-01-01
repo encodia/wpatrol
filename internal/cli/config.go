@@ -107,6 +107,30 @@ func newConfigCmd() *cobra.Command {
 				}
 			}
 			fmt.Fprintf(w, "  auto update:   %s\n", upd)
+			// Last: the list of skipped rules can be long, and rules that
+			// cannot be loaded are an error.
+			if !cfg.MalwareRules.Enabled() {
+				fmt.Fprintf(w, "  malware rules: off\n")
+				return nil
+			}
+			// What could be loaded is used even when there is an error.
+			rules, err := loadMalwareRules(cfg)
+			fmt.Fprintf(w, "  malware rules: %s\n", rulesSummary(rules))
+			for _, d := range rules.UnusedDisable {
+				fmt.Fprintln(w, out.warn("  malware_rules.disable: no rule matches "+d))
+			}
+			if len(rules.Skipped) > 0 {
+				fmt.Fprintln(w, "  rules skipped (errors, or YARA features wpatrol does not support):")
+				printSkippedRules(w, out, rules)
+			}
+			if err != nil {
+				what := "malware rules not loaded: "
+				if rules.Len() > 0 {
+					what = "some malware rules not loaded: "
+				}
+				fmt.Fprintln(w, out.warn("  "+what+err.Error()))
+				return fmt.Errorf("malware_rules: %w", err)
+			}
 			return nil
 		},
 	})
